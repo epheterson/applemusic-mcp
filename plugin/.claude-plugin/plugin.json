@@ -1,0 +1,29 @@
+{
+  "name": "applemusic-mcp",
+  "displayName": "Apple Music (unofficial)",
+  "version": "0.22.1",
+  "description": "Manage your Apple Music library, playlists, catalog search, playback and Up Next from Claude. Uses Music.app on a Mac and Apple's music APIs on any OS. Not affiliated with Apple.",
+  "author": {
+    "name": "Eric Pheterson",
+    "url": "https://github.com/epheterson"
+  },
+  "homepage": "https://github.com/epheterson/applemusic-mcp",
+  "repository": "https://github.com/epheterson/applemusic-mcp",
+  "license": "MIT",
+  "keywords": [
+    "apple-music",
+    "music",
+    "playlists",
+    "itunes",
+    "mcp"
+  ],
+  "mcpServers": {
+    "applemusic": {
+      "command": "uvx",
+      "args": [
+        "applemusic-mcp==0.22.1",
+        "serve"
+      ]
+    }
+  }
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Assert every version surface in the repo agrees with pyproject.toml.
 
-A release touches SEVEN places, and two of them silently resist the obvious
+A release touches TEN places, and two of them silently resist the obvious
 bump method:
 
   * ``server.json`` is the MCP registry manifest. No workflow reads or writes it,
@@ -59,6 +59,17 @@ def _surfaces(expected: str) -> list[tuple[str, str | None]]:
     out.append(("server.json version", server.get("version")))
     packages = server.get("packages") or [{}]
     out.append(("server.json packages[0].version", packages[0].get("version")))
+
+    # The Claude plugin pins the PyPI release it launches, so a release that
+    # misses it keeps installing the old server.
+    plugin = json.loads(_read("plugin/.claude-plugin/plugin.json"))
+    out.append(("plugin/.claude-plugin/plugin.json version", plugin.get("version")))
+    args = plugin.get("mcpServers", {}).get("applemusic", {}).get("args") or [""]
+    pin = re.fullmatch(r"applemusic-mcp==(.+)", args[0])
+    out.append(("plugin.json uvx pin", pin.group(1) if pin else None))
+    # The plugin ships its own copy of the skill: the directory refuses symlinks.
+    same = _read("plugin/skills/apple-music/SKILL.md") == _read("SKILL.md")
+    out.append(("plugin/skills/apple-music/SKILL.md matches SKILL.md", expected if same else None))
 
     # The changelog needs a section for this version or release.yml silently falls
     # back to auto-generated notes.

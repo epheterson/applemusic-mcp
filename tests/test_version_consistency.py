@@ -39,6 +39,7 @@ def test_repo_version_surfaces_agree():
         ("server.json", "server.json"),
         ("SKILL.md", "SKILL.md"),
         ("__init__.py", "__init__.py"),
+        ("plugin.json", "plugin.json"),
     ],
 )
 def test_detects_drift_in_each_surface(path_fragment, label, capsys):
@@ -82,3 +83,34 @@ def test_reports_every_mismatch_not_just_the_first(capsys):
     assert mod.main() == 1
     err = capsys.readouterr().err
     assert "uv.lock" in err and "server.json" in err
+
+
+def test_detects_a_stale_skill_copy_in_the_plugin(capsys):
+    """The plugin's skill is a copy (the directory refuses symlinks): an edit to
+    the root SKILL.md alone must fail the check."""
+    mod = _load()
+    real_read = mod._read
+
+    def stale(rel: str) -> str:
+        text = real_read(rel)
+        return text + "\nedited" if rel == "SKILL.md" else text
+
+    mod._read = stale
+    assert mod.main() == 1
+    assert "SKILL.md matches" in capsys.readouterr().err
+
+
+def test_detects_an_unpinned_plugin_launcher(capsys):
+    """The directory blocks an unpinned uvx launcher, so the pin is required."""
+    mod = _load()
+    real_read = mod._read
+
+    def unpinned(rel: str) -> str:
+        text = real_read(rel)
+        if rel.endswith("plugin.json"):
+            return text.replace(f"applemusic-mcp=={mod._pyproject_version()}", "applemusic-mcp")
+        return text
+
+    mod._read = unpinned
+    assert mod.main() == 1
+    assert "uvx pin" in capsys.readouterr().err

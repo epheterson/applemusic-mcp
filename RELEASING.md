@@ -37,7 +37,8 @@ make preflight
 This runs, in order:
 
 0. a version-surface check (`scripts/check_versions.py`) — the repo carries the
-   version in seven places, and two of them do not follow an edit to
+   version in ten places (three in `plugin/`: the manifest, its `uvx` pin
+   and its copy of `SKILL.md`), and two of them do not follow an edit to
    `pyproject.toml`: `server.json` (nothing automates it; it once sat at `1.0.0`
    while the package shipped 0.16.0) and `uv.lock` (only updates when `uv` runs,
    so a bump can commit without it). `release.yml` runs the same check before
