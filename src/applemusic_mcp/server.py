@@ -5393,7 +5393,17 @@ def playlist(
                 "allow_duplicates=True — this recreates the playlist at root "
                 "with the same tracks, but the playlist ID will change."
             )
-        return _playlist_move(playlist, folder_target)
+        result = _playlist_move(playlist, folder_target)
+        if (
+            result.endswith("Playlist not found")
+            and "/" not in folder_target
+            and capabilities.current().network
+            and _can_use_library_api()
+        ):
+            # Music.app scripting can't see Apple Music playlists such as
+            # Replay (subscription playlists); the web API can move them.
+            return _label_write(_playlist_move_api(playlist, folder_target), "web")
+        return result
     elif action in ("folders", "tree"):
         # Explicit, discoverable folder view (macOS). Folders are otherwise invisible
         # to `list` (playlists only) — this is how you find folder clutter.

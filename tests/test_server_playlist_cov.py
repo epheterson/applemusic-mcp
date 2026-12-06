@@ -1041,6 +1041,44 @@ class TestPlaylistMoveToRoot:
         assert "Error" in result
 
 
+class TestPlaylistMoveSubscriptionFallback:
+    """Music.app scripting can't see Apple Music playlists such as Replay
+    (class subscription playlist), so a native move reports not found; the
+    web API can move them."""
+
+    @pytest.fixture
+    def native(self, monkeypatch):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
+        monkeypatch.setattr(
+            server.asc, "move_to_folder", lambda pl, folder: (False, "Playlist not found")
+        )
+        api = MagicMock(return_value="Moved 'Replay 2018' into folder 'Replay'")
+        monkeypatch.setattr(server, "_playlist_move_api", api)
+        return api
+
+    def test_not_found_natively_moves_over_the_api(self, native):
+        out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
+        native.assert_called_once_with("Replay 2018", "Replay")
+        assert out.startswith("Moved 'Replay 2018' into folder 'Replay'")
+
+    def test_nested_folder_path_does_not_fall_back(self, native):
+        out = server.playlist(action="move", playlist="Replay 2018", folder="Music/Replay")
+        native.assert_not_called()
+        assert "Playlist not found" in out
+
+    def test_without_sign_in_does_not_fall_back(self, native, monkeypatch):
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
+        out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
+        native.assert_not_called()
+        assert "Playlist not found" in out
+
+    def test_music_level_does_not_fall_back(self, native, monkeypatch):
+        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+        server.playlist(action="move", playlist="Replay 2018", folder="Replay")
+        native.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # _playlist_create_in_folder  (lines 3166-3186)
 # ---------------------------------------------------------------------------
