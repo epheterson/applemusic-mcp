@@ -1119,6 +1119,90 @@ class TestLibraryRecentlyPlayed:
         assert "no token" in result
 
 
+class TestLibraryReplay:
+    @responses.activate
+    def test_orders_replay_songs_across_pages_and_keeps_unavailable_ranks(self, monkeypatch):
+        headers = {
+            "Authorization": "Bearer test",
+            "Music-User-Token": "test user",
+            "Origin": "https://music.apple.com",
+        }
+        monkeypatch.setattr(server, "get_headers", lambda: headers)
+
+        def replay_song(song_id):
+            return {"relationships": {"song": {"data": [{"id": song_id}]}}}
+
+        base_url = "https://api.music.apple.com"
+        next_page = "/v1/me/music-summaries/2026/top-songs?offset=2"
+        responses.get(
+            base_url + "/v1/me/music-summaries",
+            match=[
+                responses.matchers.query_param_matcher(
+                    {"filter[year]": "latest", "views": "top-songs"}
+                )
+            ],
+            json={
+                "data": [
+                    {
+                        "attributes": {"year": 2026, "period": "year"},
+                        "views": {
+                            "top-songs": {
+                                "data": [replay_song("1"), replay_song("2")],
+                                "next": next_page,
+                            }
+                        },
+                    }
+                ]
+            },
+        )
+        responses.get(
+            base_url + next_page,
+            json={"data": [replay_song("3"), replay_song("4")]},
+        )
+        responses.get(base_url + "/v1/me/storefront", json={"data": [{"id": "jp"}]})
+        catalog = responses.get(
+            base_url + "/v1/catalog/jp/songs",
+            match=[responses.matchers.query_param_matcher({"ids": "2,3,4"})],
+            json={
+                "data": [
+                    _make_api_song(name="Fourth", catalog_id="4"),
+                    _make_api_song(name="Second", catalog_id="2"),
+                ]
+            },
+        )
+
+        tracks = json.loads(server.library(action="replay", offset=1, limit=0, format="json"))
+
+        assert [(track["rank"], track["id"], track["name"]) for track in tracks] == [
+            (2, "2", "Second"),
+            (3, "3", "Unavailable song"),
+            (4, "4", "Fourth"),
+        ]
+        assert all(track["replay_year"] == 2026 for track in tracks)
+        assert "Music-User-Token" not in catalog.calls[0].request.headers
+
+    def test_music_level_refuses_before_loading_credentials(self, monkeypatch):
+        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+        with patch.object(server, "get_headers") as get_headers:
+            with pytest.raises(server.capabilities.CapabilityDenied, match="Apple Music Replay"):
+                server.library(action="replay")
+        get_headers.assert_not_called()
+
+    @responses.activate
+    @pytest.mark.parametrize(
+        ("status", "message"),
+        [(200, "No eligible Apple Music Replay year found"), (403, "403 Client Error")],
+    )
+    def test_empty_and_unauthorized_responses_are_distinct(self, monkeypatch, status, message):
+        monkeypatch.setattr(server, "get_headers", lambda: {})
+        responses.get(
+            "https://api.music.apple.com/v1/me/music-summaries",
+            status=status,
+            json={"data": []},
+        )
+        assert message in server.library(action="replay")
+
+
 # ============================================================================
 # _build_library_track_data
 # ============================================================================

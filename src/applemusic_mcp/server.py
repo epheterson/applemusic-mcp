@@ -698,6 +698,7 @@ def format_output(
     file_prefix: str = "export",
     total_count: int = 0,
     offset: int = 0,
+    extra_fields: tuple[str, ...] = (),
 ) -> str:
     """Format output with optional file export.
 
@@ -709,6 +710,7 @@ def format_output(
         file_prefix: Prefix for export filename
         total_count: Total items before pagination (0 = no pagination info)
         offset: Starting offset for pagination display
+        extra_fields: Additional fields to keep in JSON and CSV
 
     Returns:
         Formatted string (text or JSON) with optional file path info
@@ -739,6 +741,7 @@ def format_output(
                 # track from one that could not be checked.
                 "explicit",
             }
+            standard_keys.update(extra_fields)
             filtered = [{k: v for k, v in item.items() if k in standard_keys} for item in items]
             result_parts.append(json.dumps(filtered, indent=2))
     elif format == "csv":
@@ -748,6 +751,7 @@ def format_output(
             # `explicit` rides along so a clean_only export cannot read as
             # vetted while containing tracks that were never checked.
             csv_fields = ["name", "duration", "artist", "album", "year", "genre", "explicit", "id"]
+            csv_fields.extend(extra_fields)
             if full:
                 csv_fields += [
                     "track_number",
@@ -819,6 +823,7 @@ def format_output(
                     "explicit",
                     "id",
                 ]
+                csv_fields.extend(extra_fields)
                 if full:
                     csv_fields += [
                         "track_number",
@@ -862,6 +867,7 @@ def format_output(
                                     "release_date",
                                     "explicit",
                                 }
+                                or k in extra_fields
                             }
                             for item in items
                         ]
@@ -5429,7 +5435,7 @@ def library(
     rate_action: str = "",
     stars: int = 0,
 ) -> str:
-    """Your library. Actions: search, add, recently_played, recently_added, browse, favorites (macOS), rate, remove, snapshot (macOS). action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (developer token — generated or harvested — plus a media-user-token from `signin`); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app)."""
+    """Your library. Actions: search, add, recently_played, recently_added, replay, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay' reads the user's ranked top songs for the latest eligible year via the Apple Music API (requires sign-in and level api or higher); use limit and offset to page, or limit=0 for all songs. action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (developer token — generated or harvested — plus a media-user-token from `signin`); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app)."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "search":
@@ -5442,6 +5448,8 @@ def library(
         return _library_add(track, album, artist)
     elif action == "recently_played":
         return _library_recently_played(limit, format, export, full)
+    elif action == "replay":
+        return _library_replay(limit, offset, format, export, full)
     elif action == "recently_added":
         return _library_recently_added(limit, format, export, full)
     elif action == "browse":
@@ -5480,7 +5488,7 @@ def library(
         else:
             return _library_snapshot_default()
     else:
-        return f"Unknown action: {action}. Use: search, add, recently_played, recently_added, browse, favorites, rate, remove, snapshot"
+        return f"Unknown action: {action}. Use: search, add, recently_played, recently_added, replay, browse, favorites, rate, remove, snapshot"
 
 
 def _library_search(
@@ -5899,6 +5907,119 @@ def _library_recently_played(
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
         return str(e)
+
+
+def _library_replay(limit: int, offset: int, format: str, export: str, full: bool) -> str:
+    """Read ranked Replay songs for the most recent eligible year."""
+    capabilities.require("network", "Apple Music Replay")
+    if limit < 0 or offset < 0:
+        return "Error: limit and offset must be 0 or greater"
+
+    try:
+        headers = get_headers()
+        response = requests.get(
+            f"{BASE_URL}/me/music-summaries",
+            headers=headers,
+            params={"filter[year]": "latest", "views": "top-songs"},
+            timeout=REQUEST_TIMEOUT,
+            allow_redirects=False,
+        )
+        response.raise_for_status()
+        summaries = response.json().get("data", [])
+        if not summaries:
+            return "No eligible Apple Music Replay year found"
+
+        summary = summaries[0]
+        replay_year = summary["attributes"]["year"]
+        replay_songs = _replay_song_summaries(summary.get("views", {}).get("top-songs", {}), headers)
+        if not replay_songs:
+            return f"No Apple Music Replay songs found for {replay_year}"
+
+        page, total, error = _apply_pagination(replay_songs, limit, offset)
+        if error:
+            return error
+        song_ids = [
+            (entry.get("relationships", {}).get("song", {}).get("data") or [{}])[0].get("id", "")
+            for entry in page
+        ]
+        catalog = _replay_catalog_songs(song_ids, headers)
+        tracks = []
+        for rank, song_id in enumerate(song_ids, start=offset + 1):
+            song = catalog.get(song_id, {"id": song_id, "attributes": {"name": "Unavailable song"}})
+            track = extract_track_data(song, full)
+            track.update(rank=rank, replay_year=replay_year)
+            tracks.append(track)
+        result = format_output(
+            tracks,
+            format,
+            export,
+            full,
+            f"replay_{replay_year}",
+            total_count=total,
+            offset=offset,
+            extra_fields=("rank", "replay_year"),
+        )
+        if format == "text":
+            result = f"Apple Music Replay {replay_year}\n\n{result}"
+        return result + _more_items_hint(format, len(tracks), offset, total)
+    except requests.exceptions.RequestException as e:
+        return _api_error(e)
+    except (FileNotFoundError, ValueError) as e:
+        return str(e)
+
+
+def _replay_song_summaries(view: dict, headers: dict) -> list[dict]:
+    """Follow Apple's relative top-songs cursors in ranking order."""
+    songs = list(view.get("data", []))
+    cursor = view.get("next")
+    seen = set()
+    while cursor:
+        if not cursor.startswith("/v1/me/music-summaries") or cursor in seen:
+            raise ValueError("Error: Apple Music returned an invalid Replay page cursor")
+        seen.add(cursor)
+        response = requests.get(
+            BASE_URL.removesuffix("/v1") + cursor,
+            headers=headers,
+            timeout=REQUEST_TIMEOUT,
+            allow_redirects=False,
+        )
+        response.raise_for_status()
+        page = response.json()
+        songs.extend(page.get("data", []))
+        cursor = page.get("next")
+    return songs
+
+
+def _replay_catalog_songs(song_ids: list[str], headers: dict) -> dict[str, dict]:
+    """Batch-resolve Replay's song IDs in the signed-in user's storefront."""
+    ids = list(dict.fromkeys(song_id for song_id in song_ids if song_id))
+    if not ids:
+        return {}
+    response = requests.get(
+        f"{BASE_URL}/me/storefront",
+        headers=headers,
+        timeout=REQUEST_TIMEOUT,
+        allow_redirects=False,
+    )
+    response.raise_for_status()
+    storefronts = response.json().get("data", [])
+    if not storefronts:
+        raise ValueError("Error: Apple Music did not return the signed-in user's storefront")
+    storefront = storefronts[0]["id"]
+
+    catalog_headers = {key: headers[key] for key in ("Authorization", "Origin")}
+    songs = {}
+    for start in range(0, len(ids), 300):
+        response = requests.get(
+            f"{BASE_URL}/catalog/{storefront}/songs",
+            headers=catalog_headers,
+            params={"ids": ",".join(ids[start : start + 300])},
+            timeout=REQUEST_TIMEOUT,
+            allow_redirects=False,
+        )
+        response.raise_for_status()
+        songs.update({song["id"]: song for song in response.json().get("data", [])})
+    return songs
 
 
 # ============ CATALOG SEARCH ============
