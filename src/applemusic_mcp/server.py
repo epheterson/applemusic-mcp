@@ -51,6 +51,7 @@ from . import audit_log
 from . import __version__ as _pkg_version
 from . import paths
 from . import capabilities
+from . import macperms
 
 # Check if AppleScript is available (macOS only)
 APPLESCRIPT_AVAILABLE = asc.is_available()
@@ -9164,7 +9165,9 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
         # Show the engines `mode` resolves to, so the user can see what auto picks
         # (e.g. playback=native, queue=safari on macOS) and where playback will land.
         engines = f"Engines: playback={_playback_engine()}, queue={_queue_engine()}"
-        return f"{body}\nMode: {mode}\n{engines}\nWrites: {write_rail}\n\n{nxt}"
+        perms = "\n".join(macperms.report_lines(capabilities.current(), "your MCP client app"))
+        perms = f"\n{perms}\n" if perms else ""
+        return f"{body}\nMode: {mode}\n{engines}\nWrites: {write_rail}\n{perms}\n{nxt}"
 
     if action in ("signin", "login"):
         if not capabilities.current().web:
