@@ -359,6 +359,29 @@ def test_find_playlist_falls_back_to_apple_music_playlists_by_exact_name():
     assert script.index("folder playlist") < script.index("subscription playlist")
 
 
+@pytest.mark.parametrize("reader", ["_get_playlists_bulk", "_get_playlists_slow"])
+def test_playlist_list_includes_apple_music_playlists(monkeypatch, reader):
+    seq = Seq([(True, "")])
+    setrun(monkeypatch, seq)
+    getattr(asc, reader)()
+    assert "every subscription playlist" in seq.calls[0]
+
+
+def test_get_playlists_parses_apple_music_rows(monkeypatch):
+    seq = Seq([(True, "Mine|||A1|||false|||3|||9:00\nReplay 2025|||B2|||false|||100|||6:12:00\n")])
+    setrun(monkeypatch, seq)
+    ok, rows = asc.get_playlists()
+    assert ok and [r["name"] for r in rows] == ["Mine", "Replay 2025"]
+    assert rows[1]["track_count"] == 100 and rows[1]["smart"] is False
+
+
+def test_folder_tree_includes_apple_music_playlists(monkeypatch):
+    seq = Seq([(True, "")])
+    setrun(monkeypatch, seq)
+    asc.get_folder_tree()
+    assert "(every user playlist) & (every subscription playlist)" in seq.calls[0]
+
+
 def test_get_playlist_names_logic_error_falls_back_to_full_read(monkeypatch):
     seq = Seq(
         [

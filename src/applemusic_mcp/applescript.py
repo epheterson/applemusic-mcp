@@ -686,6 +686,28 @@ def seek(position: float) -> tuple[bool, str]:
 # =============================================================================
 
 
+# Apple Music playlists the user added (Replay and other subscription
+# playlists) are not in `every user playlist`. Same row format; never smart.
+_SUBSCRIPTION_ROWS = """
+        try
+            set subProps to properties of every subscription playlist
+        on error
+            set subProps to {}
+        end try
+        repeat with r in subProps
+            set pName to name of r
+            try
+                set pCount to count of tracks of subscription playlist id (id of r)
+            on error
+                set pCount to 0
+            end try
+            if pName is not "" then
+                set pRow to pName & "|||" & (persistent ID of r) & "|||false"
+                set output to output & pRow & "|||" & pCount & "|||" & (time of r) & "\\n"
+            end if
+        end repeat"""
+
+
 def _get_playlists_bulk() -> tuple[bool, str]:
     """Read every user playlist's properties in one Apple Event (fast path).
 
@@ -696,7 +718,7 @@ def _get_playlists_bulk() -> tuple[bool, str]:
     which leaves the track count -- not a playlist property -- as the only
     per-playlist read, addressed by id so it cannot drift from its row.
     """
-    script = """
+    script = f"""
     tell application "Music"
         set allProps to properties of every user playlist
         set output to ""
@@ -712,6 +734,7 @@ def _get_playlists_bulk() -> tuple[bool, str]:
                 set output to output & pRow & "|||" & pCount & "|||" & (time of r) & "\\n"
             end if
         end repeat
+{_SUBSCRIPTION_ROWS}
         return output
     end tell
     """
@@ -724,7 +747,7 @@ def _get_playlists_slow() -> tuple[bool, str]:
     # say, its persistent ID (cloud playlists mid-sync raise -1728) must not
     # abort the whole listing. We still emit the row by name so it stays
     # addressable, just with whatever fields it would give up.
-    script = """
+    script = f"""
     tell application "Music"
         set output to ""
         repeat with p in user playlists
@@ -757,6 +780,7 @@ def _get_playlists_slow() -> tuple[bool, str]:
                 set output to output & pName & "|||" & pId & "|||" & pSmart & "|||" & pCount & "|||" & pTime & "\\n"
             end if
         end repeat
+{_SUBSCRIPTION_ROWS}
         return output
     end tell
     """
@@ -1479,7 +1503,7 @@ def get_folder_tree() -> tuple[bool, str]:
     tell application "Music"
         set output to ""
         set allFolders to every folder playlist
-        set allPlaylists to every user playlist
+        set allPlaylists to (every user playlist) & (every subscription playlist)
 
         -- Build tree: for each folder, list its children
         repeat with f in allFolders
