@@ -5436,7 +5436,7 @@ def library(
     stars: int = 0,
     year: str = "",
 ) -> str:
-    """Your library. Actions: search, add, recently_played, recently_added, replay_recap, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay_recap' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). Each year includes the id of its Replay playlist. Needs the Apple Music sign-in (level api or higher). action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (developer token — generated or harvested — plus a media-user-token from `signin`); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app)."""
+    """Your library. Actions: search, add, recently_played, recently_added, replay_recap, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay_recap' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). Each year includes the id of its Replay playlist. Signed in, it reads Apple directly; without the sign-in or at the music level it reads the "Replay YYYY" and "Replay All Time" playlists the user added to Music.app (top songs only, no play counts). action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (developer token — generated or harvested — plus a media-user-token from `signin`); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app)."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "search":
@@ -5997,16 +5997,32 @@ def _replay_text_line(kind: str, row: dict) -> str:
     return f"{row['rank']}. {row['name']}{who}{tail} {row.get('id', '')}".rstrip()
 
 
+_REPLAY_SIGN_IN = (
+    "sign in with `applemusic-mcp login` to read every year, play counts, and top "
+    "albums and artists straight from Apple"
+)
+_REPLAY_LOCAL_RE = re.compile(r"Replay (\d{4}|All Time)")
+
+
+def _replay_from_music_app() -> bool:
+    """Read Replay from the "Replay YYYY" playlists in Music.app: at the music
+    level, or on a Mac with no Apple Music sign-in."""
+    if not capabilities.current().network:
+        return True
+    return APPLESCRIPT_AVAILABLE and not _can_use_library_api()
+
+
 def _library_replay_recap(
     year: str, types: str, limit: int, offset: int, format: str, export: str, full: bool
 ) -> str:
     """Apple Music Replay: a year's (or all-time) top songs, albums and artists."""
-    capabilities.require("network", "Apple Music Replay")
     if limit < 0 or offset < 0:
         return "Error: limit and offset must be 0 or greater"
     kinds, err = _replay_kinds(types)
     if err:
         return err
+    if _replay_from_music_app():
+        return _library_replay_recap_music_app(year, kinds, limit, offset, format, export, full)
     try:
         periods = amp_api.replay_periods()
         if not periods:
@@ -6049,6 +6065,96 @@ def _library_replay_recap(
     if not any(totals.values()):
         return f"Apple Music Replay {label} has no top {' or '.join(kinds)} yet."
 
+    facts = []
+    if attrs.get("listenTimeInMinutes") is not None:
+        facts.append(f"{attrs['listenTimeInMinutes']:,} minutes")
+    for key, noun in (("uniqueSongCount", "songs"), ("uniqueArtistCount", "artists")):
+        if attrs.get(key) is not None:
+            facts.append(f"{attrs[key]:,} {noun}")
+    header = [f"Apple Music Replay {label}" + (f": {', '.join(facts)}" if facts else "")]
+    if playlist.get("id"):
+        name = (playlist.get("attributes") or {}).get("name") or f"Replay {label}"
+        header.append(f"Playlist: {name} ({playlist['id']})")
+    head = {
+        "replay": label,
+        "playlist_id": playlist.get("id"),
+        "minutes": attrs.get("listenTimeInMinutes"),
+    }
+    return _replay_output(label, head, header, sections, totals, offset, format, export, full)
+
+
+def _library_replay_recap_music_app(
+    year: str, kinds: list[str], limit: int, offset: int, format: str, export: str, full: bool
+) -> str:
+    """Replay from the "Replay YYYY" playlists the user added to Music.app.
+
+    Apple orders a Replay playlist by plays, so its track order is the ranking.
+    Music.app can't read the Home page's Replay shelf, only playlists the user
+    added, and has no Replay play counts or album and artist rankings; those
+    need the sign-in."""
+    if not APPLESCRIPT_AVAILABLE:
+        return "Error: Apple Music Replay needs Music.app (macOS) or the Apple Music sign-in."
+    if "songs" not in kinds:
+        return f"Error: Music.app has only the Replay songs playlists; {_REPLAY_SIGN_IN}."
+    y = (year or "").strip().lower()
+    all_time = y.replace("_", "-").replace(" ", "-") in ("all-time", "alltime", "all")
+    ok, names = asc.get_playlist_names()
+    if not ok:
+        return f"Error: {names}"
+    found = {m.group(1) for n in names if (m := _REPLAY_LOCAL_RE.fullmatch(n))}
+    years = sorted((v for v in found if v.isdigit()), reverse=True)
+    periods = (["All Time"] if "All Time" in found else []) + years
+    if not periods:
+        return (
+            "No Replay playlists in your Music library. Add them from Replay: Your Top Music "
+            f"on the Home page in Music (or music.apple.com/replay), or {_REPLAY_SIGN_IN}."
+        )
+    available = ", ".join(periods)
+    if y == "list":
+        if format == "json":
+            return json.dumps(
+                [{"name": n, "year": int(n) if n.isdigit() else None} for n in periods]
+            )
+        return f"Replay playlists in Music.app: {available}"
+    if all_time:
+        label = "All Time"
+    elif not y or y == "latest":
+        label = years[0] if years else "All Time"
+    else:
+        label = y
+    if label not in periods:
+        return (
+            f"Error: no Replay {'All Time' if all_time else year} playlist in Music.app. "
+            f"Available: {available}. Add it from Replay: Your Top Music on the Home page "
+            f"in Music, or {_REPLAY_SIGN_IN}."
+        )
+    playlist = f"Replay {label}"
+    ok, tracks, total = asc.get_playlist_tracks_page(playlist, offset, limit or 1000)
+    if not ok:
+        return f"Error: {tracks}"
+    rows = [{**t, "rank": rank, "replay": label} for rank, t in enumerate(tracks, start=offset + 1)]
+    header = [f"Apple Music Replay {label}, from your {playlist} playlist in Music.app"]
+    head = {"replay": label, "source": "Music.app", "playlist": playlist}
+    out = _replay_output(
+        label, head, header, {"songs": rows}, {"songs": total}, offset, format, export, full
+    )
+    if len(kinds) > 1 and format not in ("json", "csv", "none"):
+        out += f"\n\nTop albums and artists need the sign-in: {_REPLAY_SIGN_IN}."
+    return out
+
+
+def _replay_output(
+    label: str,
+    head: dict,
+    header: list[str],
+    sections: dict[str, list[dict]],
+    totals: dict[str, int],
+    offset: int,
+    format: str,
+    export: str,
+    full: bool,
+) -> str:
+    """Render replay_recap sections as text, JSON or CSV, plus any export files."""
     extra = ("rank", "plays", "minutes", "replay")
     exported = []
     if export in ("csv", "json"):
@@ -6066,11 +6172,7 @@ def _library_replay_recap(
                 )
 
     if format == "json":
-        payload = {
-            "replay": label,
-            "playlist_id": playlist.get("id"),
-            "minutes": attrs.get("listenTimeInMinutes"),
-        }
+        payload = dict(head)
         for kind, rows in sections.items():
             payload[kind] = json.loads(
                 format_output(rows, "json", "none", full, extra_fields=extra) if rows else "[]"
@@ -6086,16 +6188,7 @@ def _library_replay_recap(
     elif format == "none":
         body = ""
     else:
-        facts = []
-        if attrs.get("listenTimeInMinutes") is not None:
-            facts.append(f"{attrs['listenTimeInMinutes']:,} minutes")
-        for key, noun in (("uniqueSongCount", "songs"), ("uniqueArtistCount", "artists")):
-            if attrs.get(key) is not None:
-                facts.append(f"{attrs[key]:,} {noun}")
-        lines = [f"Apple Music Replay {label}" + (f": {', '.join(facts)}" if facts else "")]
-        if playlist.get("id"):
-            name = (playlist.get("attributes") or {}).get("name") or f"Replay {label}"
-            lines.append(f"Playlist: {name} ({playlist['id']})")
+        lines = list(header)
         for kind, rows in sections.items():
             shown = (
                 f"{offset + 1}-{offset + len(rows)} of {totals[kind]}"
@@ -6104,7 +6197,9 @@ def _library_replay_recap(
             )
             lines.append(f"\nTop {kind} ({shown})")
             lines.extend(_replay_text_line(kind, r) for r in rows)
-            lines.append(_more_items_hint(format, len(rows), offset, totals[kind], noun=kind).strip())
+            lines.append(
+                _more_items_hint(format, len(rows), offset, totals[kind], noun=kind).strip()
+            )
         body = "\n".join(line for line in lines if line)
     return "\n".join(part for part in [body, *exported] if part)
 

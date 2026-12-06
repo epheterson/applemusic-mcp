@@ -40,7 +40,7 @@ What each engine can do, and the level that turns it on. `✓` supported, `✗` 
 |**Library search / browse**|✓|✓|—|
 |Genre search|✓|✗|—|
 |Recently played / added|✓|✓|—|
-|Apple Music Replay (every year, all-time)|✗|✓|—|
+|Apple Music Replay (every year, all-time)|Top songs, from Replay playlists you added|✓ (+ play counts, albums, artists)|—|
 |**Add catalog → library**|✓|✓|✓ (in-page POST)|
 |Remove from library|✓|✓|—|
 |Love / dislike|✓|✓|—|

@@ -1182,6 +1182,7 @@ def _summary(views, name="2018", playlist_id="pl.rp-abc", minutes=1234):
 @pytest.fixture
 def replay_api(monkeypatch):
     monkeypatch.setattr(server.amp_api, "_headers", lambda: {})
+    monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
     with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
         yield rsps
 
@@ -1318,12 +1319,128 @@ class TestLibraryReplayRecap:
     def test_unknown_types_are_rejected(self):
         assert "types must be" in server.library(action="replay_recap", types="genres")
 
-    def test_music_level_refuses_before_loading_credentials(self, monkeypatch):
+    def test_signed_in_on_macos_reads_apple_not_music_app(self, replay_api, monkeypatch):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
+        replay_api.get(AMP + "/me/music-summaries/year-2018", json=_summary({}))
+        with patch.object(server.asc, "get_playlist_names") as names:
+            server.library(action="replay_recap")
+        names.assert_not_called()
+
+
+def _local_song(n):
+    return {
+        "name": f"Song {n}",
+        "artist": f"Artist {n}",
+        "album": "",
+        "duration": "3:00",
+        "genre": "",
+        "year": "",
+        "id": f"PID{n}",
+    }
+
+
+@pytest.fixture
+def replay_local(monkeypatch):
+    """Music.app with Replay playlists added, and no Apple Music sign-in."""
+    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+    monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
+    lib = {"Mix": 3, "Replay 2024": 100, "Replay 2025": 100, "Replay 2025 (old)": 5}
+    reads = []
+
+    def page(name, offset=0, limit=25):
+        reads.append((name, offset, limit))
+        if name not in lib:
+            return False, f"Playlist not found: {name}", 0
+        total = lib[name]
+        return True, [_local_song(i + 1) for i in range(offset, min(total, offset + limit))], total
+
+    monkeypatch.setattr(server.asc, "get_playlist_names", lambda: (True, list(lib)))
+    monkeypatch.setattr(server.asc, "get_playlist_tracks_page", page)
+    monkeypatch.setattr(
+        server.amp_api, "_headers", MagicMock(side_effect=AssertionError("network"))
+    )
+    return types.SimpleNamespace(lib=lib, reads=reads)
+
+
+class TestLibraryReplayRecapMusicApp:
+    def test_reads_the_newest_replay_playlist_in_rank_order(self, replay_local):
+        out = server.library(action="replay_recap", limit=2)
+        assert replay_local.reads == [("Replay 2025", 0, 2)]
+        assert out.startswith(
+            "Apple Music Replay 2025, from your Replay 2025 playlist in Music.app"
+        )
+        assert "\n1. Song 1 - Artist 1 PID1\n2. Song 2 - Artist 2 PID2" in out
+        assert "Top songs (1-2 of 100)" in out
+        assert "plays" not in out  # Music.app has no per-year play counts
+
+    def test_past_year_and_offset_rank(self, replay_local):
+        rows = json.loads(
+            server.library(action="replay_recap", year="2024", offset=10, limit=2, format="json")
+        )
+        assert replay_local.reads == [("Replay 2024", 10, 2)]
+        assert [(r["rank"], r["id"]) for r in rows["songs"]] == [(11, "PID11"), (12, "PID12")]
+        assert rows["replay"] == "2024" and rows["playlist"] == "Replay 2024"
+        assert rows["songs_total"] == 100 and rows["source"] == "Music.app"
+
+    def test_year_list(self, replay_local):
+        assert server.library(action="replay_recap", year="list") == (
+            "Replay playlists in Music.app: 2025, 2024"
+        )
+
+    def test_missing_year_lists_the_ones_in_music_app(self, replay_local):
+        out = server.library(action="replay_recap", year="2019")
+        assert out.startswith("Error: no Replay 2019 playlist in Music.app. Available: 2025, 2024.")
+        assert "applemusic-mcp login" in out
+
+    def test_all_time_reads_the_replay_all_time_playlist(self, replay_local):
+        replay_local.lib["Replay All Time"] = 100
+        out = server.library(action="replay_recap", year="all-time", limit=1)
+        assert replay_local.reads == [("Replay All Time", 0, 1)]
+        assert out.startswith("Apple Music Replay All Time, from your Replay All Time playlist")
+        assert server.library(action="replay_recap", year="list") == (
+            "Replay playlists in Music.app: All Time, 2025, 2024"
+        )
+
+    def test_all_time_not_added_says_where_to_get_it(self, replay_local):
+        out = server.library(action="replay_recap", year="all-time")
+        assert out.startswith("Error: no Replay All Time playlist in Music.app.")
+        assert "Home page" in out and "applemusic-mcp login" in out
+        assert replay_local.reads == []
+
+    def test_no_replay_playlists_says_how_to_get_one(self, replay_local):
+        for name in ("Replay 2024", "Replay 2025"):
+            del replay_local.lib[name]
+        out = server.library(action="replay_recap")
+        assert "No Replay playlists in your Music library" in out
+        assert "Home page" in out and "applemusic-mcp login" in out
+
+    def test_albums_or_artists_alone_need_the_sign_in(self, replay_local):
+        out = server.library(action="replay_recap", types="artists")
+        assert out.startswith("Error:") and "applemusic-mcp login" in out
+        assert replay_local.reads == []
+
+    def test_all_types_gives_songs_and_says_why(self, replay_local):
+        out = server.library(action="replay_recap", types="all", limit=1)
+        assert "1. Song 1 - Artist 1 PID1" in out
+        assert "Top albums and artists need" in out
+
+    def test_music_app_failure_is_reported(self, replay_local, monkeypatch):
+        monkeypatch.setattr(
+            server.asc, "get_playlist_names", lambda: (False, "Music got an error: -1743")
+        )
+        assert server.library(action="replay_recap") == "Error: Music got an error: -1743"
+
+    def test_music_level_uses_music_app_even_when_signed_in(self, replay_local, monkeypatch):
         monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
-        with patch.object(server.amp_api, "_headers") as headers:
-            with pytest.raises(server.capabilities.CapabilityDenied, match="Apple Music Replay"):
-                server.library(action="replay_recap")
-        headers.assert_not_called()
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
+        assert "Replay 2025 playlist in Music.app" in server.library(action="replay_recap")
+
+    def test_music_level_without_music_app_explains(self, monkeypatch):
+        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+        out = server.library(action="replay_recap")
+        assert out.startswith("Error:") and "Music.app" in out
 
 
 # ============================================================================
