@@ -1297,8 +1297,9 @@ class TestLibraryReplayRecap:
             "2019: Replay 2019 https://music.apple.com/us/playlist/replay-2019/pl.rp-2019"
             " (in your library)\n"
             "2018: Replay 2018 https://music.apple.com/us/playlist/replay-2018/pl.rp-2018\n"
-            "Play one with playback(action='play', url=<its link>), or add it with "
-            "library(action='replay', replay_action='add', year=...)."
+            "Play one in your library with playback(action='play', playlist='Replay 2019'). "
+            "Add others with library(action='replay', replay_action='add', year=...), or "
+            "play a link with playback(action='play', url=...)."
         )
         rows = json.loads(server.library(action="replay", year="list", format="json"))
         assert rows[1] == {

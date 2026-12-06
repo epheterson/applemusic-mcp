@@ -6135,10 +6135,17 @@ def _replay_list(periods: list[dict], format: str) -> str:
         if r["in_library"]:
             line += " (in your library)"
         lines.append(line)
-    lines.append(
-        "Play one with playback(action='play', url=<its link>), or add it with "
-        "library(action='replay', replay_action='add', year=...)."
-    )
+    add = "library(action='replay', replay_action='add', year=...)"
+    if have is None:
+        lines.append(f"Play one with playback(action='play', url=...), or add it with {add}.")
+    else:
+        # Playing by name in Music.app needs only the Music permission; a link
+        # needs UI scripting in Music.app or the web player.
+        example = next((r for r in rows if r["in_library"]), rows[0])["playlist_name"]
+        lines.append(
+            f"Play one in your library with playback(action='play', playlist='{example}'). "
+            f"Add others with {add}, or play a link with playback(action='play', url=...)."
+        )
     return "\n".join(lines)
 
 
