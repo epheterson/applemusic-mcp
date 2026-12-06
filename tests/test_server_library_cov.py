@@ -1140,13 +1140,27 @@ def _replay_entry(kind, item_id, name=None, plays=10, minutes=None, attrs=None):
     }
 
 
+def _replay_pl(pid, name):
+    return {"playlist": {"data": [{"id": pid, "attributes": {"name": name}}]}}
+
+
 def _periods(*years, all_time=True):
     data = [
-        {"id": f"year-{y}", "attributes": {"name": str(y), "period": "year", "year": y}}
+        {
+            "id": f"year-{y}",
+            "attributes": {"name": str(y), "period": "year", "year": y},
+            "relationships": _replay_pl(f"pl.rp-{y}", f"Replay {y}"),
+        }
         for y in years
     ]
     if all_time:
-        data.append({"id": "all-time", "attributes": {"name": "All Time", "period": "all-time"}})
+        data.append(
+            {
+                "id": "all-time",
+                "attributes": {"name": "All Time", "period": "all-time"},
+                "relationships": _replay_pl("pl.rp-all", "Replay All Time"),
+            }
+        )
     return {"data": data}
 
 
@@ -1441,6 +1455,67 @@ class TestLibraryReplayRecapMusicApp:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         out = server.library(action="replay_recap")
         assert out.startswith("Error:") and "Music.app" in out
+
+
+class TestLibraryReplayAdd:
+    @pytest.fixture
+    def add_api(self, replay_api, monkeypatch):
+        monkeypatch.setattr(server, "get_headers", lambda: {})
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server.asc, "get_playlist_names", lambda: (True, ["Replay 2025"]))
+        replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2024, 2025))
+        replay_api.post(server.BASE_URL + "/me/library", status=202)
+        return replay_api
+
+    def _added(self, rsps):
+        posts = [c for c in rsps.calls if c.request.method == "POST"]
+        return [p.request.params["ids[playlists]"] for p in posts]
+
+    def test_adds_every_replay_playlist_not_already_in_music_app(self, add_api):
+        out = server.library(action="replay_add")
+        assert self._added(add_api) == ["pl.rp-all,pl.rp-2024"]
+        assert "Added to your library: Replay All Time, Replay 2024" in out
+        assert "Already there: Replay 2025" in out
+
+    def test_one_year(self, add_api):
+        out = server.library(action="replay_add", year="2024")
+        assert self._added(add_api) == ["pl.rp-2024"]
+        assert "Replay 2024" in out
+
+    def test_nothing_to_add(self, add_api):
+        out = server.library(action="replay_add", year="2025")
+        assert self._added(add_api) == []
+        assert out == "Replay 2025 is already in your library."
+
+    def test_unknown_year_lists_the_available_ones(self, add_api):
+        out = server.library(action="replay_add", year="2010")
+        assert out.startswith("Error: no Replay for 2010")
+        assert self._added(add_api) == []
+
+    def test_off_macos_adds_without_checking_music_app(self, add_api, monkeypatch):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+        server.library(action="replay_add")
+        assert self._added(add_api) == ["pl.rp-all,pl.rp-2025,pl.rp-2024"]
+
+    def test_add_failure_is_reported(self, replay_api, monkeypatch):
+        monkeypatch.setattr(server, "get_headers", lambda: {})
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+        replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2025))
+        replay_api.post(server.BASE_URL + "/me/library", status=401)
+        out = server.library(action="replay_add")
+        assert out.startswith("Error adding Replay playlists:") and "login" in out
+
+    def test_replay_off(self, replay_api):
+        replay_api.get(AMP + "/me/music-summaries/search", json={"data": []})
+        assert "music.apple.com/replay" in server.library(action="replay_add")
+
+    def test_without_sign_in_says_how_in_music(self, replay_local):
+        out = server.library(action="replay_add")
+        assert "Replay: Your Top Music" in out and "applemusic-mcp login" in out
+
+    def test_recap_points_to_replay_add_when_a_year_is_missing(self, replay_local):
+        out = server.library(action="replay_recap", year="2019")
+        assert "replay_add" in out
 
 
 # ============================================================================

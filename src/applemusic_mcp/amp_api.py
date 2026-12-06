@@ -665,11 +665,16 @@ def replay_periods() -> list[dict]:
     """Every Replay period the user has, newest year first, all-time first of all.
 
     Each is ``{"id": "year-2018" | "all-time", "period": "year" | "all-time",
-    "year": int | None, "name": str}``. [] means Replay has nothing for this
+    "year": int | None, "name": str, "playlist_id": str | None,
+    "playlist_name": str | None}``; the playlist is that period's "Replay 2018". [] means Replay has nothing for this
     account (Replay off, or too new to have a summary)."""
     data = _replay_get(
         f"{AMP}/me/music-summaries/search",
-        {"period": "year,all-time", "fields[music-summaries]": "period,year,month,name"},
+        {
+            "period": "year,all-time",
+            "fields[music-summaries]": "period,year,month,name",
+            "include[music-summaries]": "playlist",
+        },
         "Replay periods",
     )
     out = []
@@ -682,7 +687,17 @@ def replay_periods() -> list[dict]:
         year = a.get("year") if period == "year" else None
         if period == "year" and not isinstance(year, int):
             continue
-        out.append({"id": pid, "period": period, "year": year, "name": a.get("name") or pid})
+        pl = (((d.get("relationships") or {}).get("playlist") or {}).get("data") or [{}])[0] or {}
+        out.append(
+            {
+                "id": pid,
+                "period": period,
+                "year": year,
+                "name": a.get("name") or pid,
+                "playlist_id": pl.get("id"),
+                "playlist_name": (pl.get("attributes") or {}).get("name"),
+            }
+        )
     out.sort(key=lambda p: (p["period"] != "all-time", -(p["year"] or 0)))
     return out
 

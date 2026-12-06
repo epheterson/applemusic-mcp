@@ -5436,7 +5436,7 @@ def library(
     stars: int = 0,
     year: str = "",
 ) -> str:
-    """Your library. Actions: search, add, recently_played, recently_added, replay_recap, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay_recap' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). Each year includes the id of its Replay playlist. Signed in, it reads Apple directly; without the sign-in or at the music level it reads the "Replay YYYY" and "Replay All Time" playlists the user added to Music.app (top songs only, no play counts). action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (developer token — generated or harvested — plus a media-user-token from `signin`); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app)."""
+    """Your library. Actions: search, add, recently_played, recently_added, replay_recap, replay_add, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay_recap' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). Each year includes the id of its Replay playlist. Signed in, it reads Apple directly; without the sign-in or at the music level it reads the "Replay YYYY" and "Replay All Time" playlists the user added to Music.app (top songs only, no play counts). action='replay_add' adds the Replay playlists to the library (year='' every one, or one year/'all-time'), skipping ones already there; it needs the sign-in. action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (developer token — generated or harvested — plus a media-user-token from `signin`); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app)."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "search":
@@ -5451,6 +5451,8 @@ def library(
         return _library_recently_played(limit, format, export, full)
     elif action == "replay_recap":
         return _library_replay_recap(year, types, limit, offset, format, export, full)
+    elif action == "replay_add":
+        return _library_replay_add(year)
     elif action == "recently_added":
         return _library_recently_added(limit, format, export, full)
     elif action == "browse":
@@ -5489,7 +5491,7 @@ def library(
         else:
             return _library_snapshot_default()
     else:
-        return f"Unknown action: {action}. Use: search, add, recently_played, recently_added, replay_recap, browse, favorites, rate, remove, snapshot"
+        return f"Unknown action: {action}. Use: search, add, recently_played, recently_added, replay_recap, replay_add, browse, favorites, rate, remove, snapshot"
 
 
 def _library_search(
@@ -6039,11 +6041,7 @@ def _library_replay_recap(
         if summary is None:
             return f"Error: Apple Music has no Replay for {period['name']}"
     except amp_api.ReplayError as e:
-        if e.status in (401, 403):
-            return _SESSION_EXPIRED_MSG
-        if e.status == 429:
-            return _SESSION_THROTTLED_MSG
-        return f"Error reading Apple Music Replay: {e}"
+        return _replay_error(e)
     except (FileNotFoundError, ValueError) as e:
         return str(e)
 
@@ -6083,6 +6081,73 @@ def _library_replay_recap(
     return _replay_output(label, head, header, sections, totals, offset, format, export, full)
 
 
+def _replay_error(e: "amp_api.ReplayError") -> str:
+    if e.status in (401, 403):
+        return _SESSION_EXPIRED_MSG
+    if e.status == 429:
+        return _SESSION_THROTTLED_MSG
+    return f"Error reading Apple Music Replay: {e}"
+
+
+def _library_replay_add(year: str) -> str:
+    """Add Replay playlists to the library, so Music.app (and playlist actions)
+    see them. year='' adds every period; otherwise one, as in replay_recap."""
+    if _replay_from_music_app():
+        return (
+            "Adding Replay playlists for you needs the Apple Music sign-in. In Music, open "
+            "Home, scroll to Replay: Your Top Music, open each one and click Add. Or "
+            f"{_REPLAY_SIGN_IN}."
+        )
+    try:
+        periods = amp_api.replay_periods()
+    except amp_api.ReplayError as e:
+        return _replay_error(e)
+    except (FileNotFoundError, ValueError) as e:
+        return str(e)
+    if not periods:
+        return _REPLAY_OFF_MSG
+    targets = periods
+    if (year or "").strip():
+        period, err = _replay_pick_period(periods, year)
+        if err:
+            return err
+        targets = [period]
+    targets = [p for p in targets if p.get("playlist_id")]
+    if not targets:
+        return "Error: Apple Music sent no Replay playlist to add."
+    have: set[str] = set()
+    if APPLESCRIPT_AVAILABLE:
+        ok, names = asc.get_playlist_names()
+        if ok:
+            have = set(names)
+    already = [p["playlist_name"] for p in targets if p.get("playlist_name") in have]
+    new = [p for p in targets if p.get("playlist_name") not in have]
+    if not new:
+        verb = "is" if len(already) == 1 else "are"
+        return f"{', '.join(already)} {verb} already in your library."
+    try:
+        response = requests.post(
+            f"{BASE_URL}/me/library",
+            headers=get_headers(),
+            params={"ids[playlists]": ",".join(p["playlist_id"] for p in new)},
+            timeout=REQUEST_TIMEOUT,
+        )
+    except requests.exceptions.RequestException as e:
+        return f"Error adding Replay playlists: {e}"
+    if response.status_code in (401, 403):
+        return (
+            f"Error adding Replay playlists: not authorized ({response.status_code}). "
+            "Run `applemusic-mcp login` again."
+        )
+    if response.status_code not in (200, 201, 202, 204):
+        return f"Error adding Replay playlists: Apple Music returned {response.status_code}"
+    added = ", ".join(p.get("playlist_name") or p["name"] for p in new)
+    out = f"Added to your library: {added}."
+    if already:
+        out += f" Already there: {', '.join(already)}."
+    return out
+
+
 def _library_replay_recap_music_app(
     year: str, kinds: list[str], limit: int, offset: int, format: str, export: str, full: bool
 ) -> str:
@@ -6106,8 +6171,9 @@ def _library_replay_recap_music_app(
     periods = (["All Time"] if "All Time" in found else []) + years
     if not periods:
         return (
-            "No Replay playlists in your Music library. Add them from Replay: Your Top Music "
-            f"on the Home page in Music (or music.apple.com/replay), or {_REPLAY_SIGN_IN}."
+            "No Replay playlists in your Music library. Add them in Music from Replay: Your "
+            "Top Music on the Home page (or music.apple.com/replay), or "
+            f"{_REPLAY_SIGN_IN} and library(action='replay_add') adds them for you."
         )
     available = ", ".join(periods)
     if y == "list":
@@ -6125,8 +6191,8 @@ def _library_replay_recap_music_app(
     if label not in periods:
         return (
             f"Error: no Replay {'All Time' if all_time else year} playlist in Music.app. "
-            f"Available: {available}. Add it from Replay: Your Top Music on the Home page "
-            f"in Music, or {_REPLAY_SIGN_IN}."
+            f"Available: {available}. Add it in Music from Replay: Your Top Music on the "
+            f"Home page, or {_REPLAY_SIGN_IN} and library(action='replay_add') adds it."
         )
     playlist = f"Replay {label}"
     ok, tracks, total = asc.get_playlist_tracks_page(playlist, offset, limit or 1000)
