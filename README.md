@@ -113,7 +113,7 @@ Seven action-based tools keep the MCP context small. Each takes an `action` and 
 | Tool | Actions |
 |---|---|
 | `playlist` | list, folders, tracks, search, create, add, copy, move, remove, delete, rename, path (playlists and folders) |
-| `library` | search, add, browse, favorites, recently_played, recently_added, rate, remove, snapshot |
+| `library` | search, add, browse, favorites, recently_played, recently_added, replay, rate, remove, snapshot |
 | `catalog` | search, resolve, album_tracks, album_details, song_details, artist_details, genres, suggestions |
 | `discover` | recommendations, heavy_rotation, charts, top_songs, similar_artists, personal_station, song_station |
 | `playback` | play (track / album / playlist / URL), control, now_playing, settings, reveal, airplay |
