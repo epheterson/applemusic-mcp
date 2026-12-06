@@ -5397,17 +5397,17 @@ def playlist(
                 "allow_duplicates=True — this recreates the playlist at root "
                 "with the same tracks, but the playlist ID will change."
             )
-        result = _playlist_move(playlist, folder_target)
         if (
-            result.endswith("Playlist not found")
-            and "/" not in folder_target
+            "/" not in folder_target
             and capabilities.current().network
             and _can_use_library_api()
+            and asc.is_subscription_playlist(playlist)
         ):
-            # Music.app scripting can't see Apple Music playlists such as
-            # Replay (subscription playlists); the web API can move them.
+            # Music.app scripting can't move Apple Music playlists such as
+            # Replay (subscription playlists); the web API can. Exact name
+            # only, so a partial name never moves one of these by accident.
             return _label_write(_playlist_move_api(playlist, folder_target), "web")
-        return result
+        return _playlist_move(playlist, folder_target)
     elif action in ("folders", "tree"):
         # Explicit, discoverable folder view (macOS). Folders are otherwise invisible
         # to `list` (playlists only) — this is how you find folder clutter.
@@ -5451,7 +5451,7 @@ def library(
     year: str = "",
     replay_action: str = "",
 ) -> str:
-    """Your library. Actions: search, add, recently_played, recently_added, replay, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). Each year includes the id of its Replay playlist. Signed in, it reads Apple directly; without the sign-in or at the music level it reads the "Replay YYYY" and "Replay All Time" playlists the user added to Music.app (top songs only, no play counts). replay_action='add' instead adds the Replay playlists to the library (year='' every one, or one year/'all-time'), skipping ones already there; it needs the sign-in. The Replay playlists then work like any playlist in the playlist tool. action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (developer token — generated or harvested — plus a media-user-token from `signin`); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app)."""
+    """Your library. Actions: search, add, recently_played, recently_added, replay, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). Signed in, it reads Apple directly and each year includes its Replay playlist's id; without the sign-in or at the music level it reads the "Replay YYYY" and "Replay All Time" playlists the user added to Music.app (top songs only, no play counts). replay_action='add' instead adds the Replay playlists to the library (year='' every one, or one year/'all-time'), skipping ones already there; it needs the sign-in. The Replay playlists then work like any playlist in the playlist tool. action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (developer token — generated or harvested — plus a media-user-token from `signin`); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app)."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "search":
@@ -6068,7 +6068,7 @@ def _library_replay_recap(
     for kind in kinds:
         entries = summary["views"].get(kind, [])
         page, total, perr = _apply_pagination(entries, limit, offset)
-        if perr:
+        if perr and len(kinds) == 1:
             return f"Error: {perr}"
         totals[kind] = total
         sections[kind] = [
@@ -6079,10 +6079,12 @@ def _library_replay_recap(
         return f"Apple Music Replay {label} has no top {' or '.join(kinds)} yet."
 
     facts = []
-    if attrs.get("listenTimeInMinutes") is not None:
-        facts.append(f"{attrs['listenTimeInMinutes']:,} minutes")
-    for key, noun in (("uniqueSongCount", "songs"), ("uniqueArtistCount", "artists")):
-        if attrs.get(key) is not None:
+    for key, noun in (
+        ("listenTimeInMinutes", "minutes"),
+        ("uniqueSongCount", "songs"),
+        ("uniqueArtistCount", "artists"),
+    ):
+        if isinstance(attrs.get(key), int):
             facts.append(f"{attrs[key]:,} {noun}")
     header = [f"Apple Music Replay {label}" + (f": {', '.join(facts)}" if facts else "")]
     if playlist.get("id"):
@@ -6098,8 +6100,9 @@ def _library_replay_recap(
 
 def _replay_playlists_in_library() -> set[str] | None:
     """Names of the Replay playlists in Music.app, or None when that can't be
-    told (no Music.app, or it failed)."""
-    if not APPLESCRIPT_AVAILABLE:
+    told (no Music.app, Music not running, or the read failed)."""
+    # Only when Music is already open: asking would launch it just for a flag.
+    if not APPLESCRIPT_AVAILABLE or not asc._music_running():
         return None
     ok, names = asc.get_playlist_names_starting_with("Replay ")
     return set(names) if ok else None

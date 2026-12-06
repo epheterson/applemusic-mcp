@@ -130,3 +130,4 @@ def test_config_status_shows_the_mcp_clients_permissions(monkeypatch):
     out = server.config(action="status")
     assert calls == ["your MCP client app"]
     assert "\nPERMS LINE\n" in out
+

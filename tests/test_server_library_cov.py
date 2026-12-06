@@ -1286,6 +1286,7 @@ class TestLibraryReplayRecap:
         self, replay_api, monkeypatch
     ):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server.asc, "_music_running", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         monkeypatch.setattr(
             server.asc, "get_playlist_names_starting_with", lambda prefix: (True, ["Replay 2019"])
@@ -1495,11 +1496,65 @@ class TestLibraryReplayRecapMusicApp:
         assert out.startswith("Error:") and "Music.app" in out
 
 
+class TestReplayReviewFixes:
+    def test_signed_in_list_does_not_launch_music_to_mark_the_library(
+        self, replay_api, monkeypatch
+    ):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server.asc, "_music_running", lambda: False)
+        monkeypatch.setattr(
+            server.asc,
+            "get_playlist_names_starting_with",
+            lambda prefix: pytest.fail("scripted Music while it was closed"),
+        )
+        replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
+        rows = json.loads(server.library(action="replay", year="list", format="json"))
+        assert rows[0]["in_library"] is None
+
+    def test_all_types_with_an_offset_past_one_list_keeps_the_others(self, replay_api):
+        replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
+        replay_api.get(
+            AMP + "/me/music-summaries/year-2018",
+            json=_summary(
+                {
+                    "top-songs": {
+                        "data": [_replay_entry("songs", str(i), f"S{i}") for i in range(5)]
+                    },
+                    "top-albums": {"data": [_replay_entry("albums", "a1", "A1", 3, 9)]},
+                    "top-artists": {"data": []},
+                }
+            ),
+        )
+        out = server.library(action="replay", types="all", offset=3)
+        assert "4. S3" in out and "Top albums (0 of 1)" in out and not out.startswith("Error")
+
+    def test_non_numeric_minutes_from_apple_do_not_crash(self, replay_api):
+        replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
+        replay_api.get(
+            AMP + "/me/music-summaries/year-2018",
+            json=_summary(
+                {"top-songs": {"data": [_replay_entry("songs", "1", "S1")]}}, minutes="lots"
+            ),
+        )
+        out = server.library(action="replay")
+        assert out.startswith("Apple Music Replay 2018") and "1. S1" in out
+
+    def test_token_harvest_failure_is_a_replay_error(self, monkeypatch):
+        def boom():
+            raise RuntimeError("could not harvest the web token")
+
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
+        monkeypatch.setattr(server.amp_api, "_headers", boom)
+        out = server.library(action="replay")
+        assert out.startswith("Error reading Apple Music Replay: could not harvest")
+
+
 class TestLibraryReplayAdd:
     @pytest.fixture
     def add_api(self, replay_api, monkeypatch):
         monkeypatch.setattr(server, "get_headers", lambda: {})
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server.asc, "_music_running", lambda: True)
         monkeypatch.setattr(
             server.asc, "get_playlist_names_starting_with", lambda prefix: (True, ["Replay 2025"])
         )
@@ -2352,6 +2407,7 @@ class TestLibraryRate:
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server.asc, "_music_running", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         # Force exception inside the try block that fetches song name
         import requests as _req

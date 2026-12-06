@@ -15,6 +15,7 @@ Security Notes:
     - The osascript binary location is verified via shutil.which() before use.
 """
 
+import os
 import re
 import subprocess
 from urllib.parse import urlparse
@@ -113,9 +114,9 @@ def _name_contains_clause(track_name: str) -> str:
 def _find_playlist_applescript(safe_name: str) -> str:
     """Generate AppleScript code to find a playlist by name.
 
-    Tries user playlists first (exact, then partial match), then folder
-    playlists (exact, then partial match), then Apple Music (subscription)
-    playlists such as Replay by exact name.
+    Tries an exact user playlist, then an exact Apple Music (subscription)
+    playlist such as Replay, then a partial user playlist, then folder
+    playlists (exact, then partial match).
 
     Args:
         safe_name: Already-escaped playlist name
@@ -128,6 +129,11 @@ def _find_playlist_applescript(safe_name: str) -> str:
             -- Try exact match on user playlists
             set targetPlaylist to first user playlist whose name is "{safe_name}"
         on error
+          try
+            -- Exact match on Apple Music playlists in the library (Replay and
+            -- other subscription playlists) beats a partial match on the user's
+            set targetPlaylist to first subscription playlist whose name is "{safe_name}"
+          on error
             try
                 -- Partial match on user playlists
                 set targetPlaylist to first user playlist whose name contains "{safe_name}"
@@ -140,16 +146,11 @@ def _find_playlist_applescript(safe_name: str) -> str:
                         -- Partial match on folder playlists
                         set targetPlaylist to first folder playlist whose name contains "{safe_name}"
                     on error
-                        try
-                            -- Apple Music playlists in the library (Replay and
-                            -- other subscription playlists), exact name only
-                            set targetPlaylist to first subscription playlist whose name is "{safe_name}"
-                        on error
-                            return "ERROR:Playlist not found"
-                        end try
+                        return "ERROR:Playlist not found"
                     end try
                 end try
             end try
+          end try
         end try"""
 
 
@@ -535,7 +536,12 @@ def _music_running() -> bool:
     needs no permission; asking System Events would need Automation access to
     System Events, which only UI scripting should require."""
     try:
-        r = subprocess.run(["pgrep", "-x", "Music"], capture_output=True, text=True, timeout=2)
+        r = subprocess.run(
+            ["pgrep", "-x", "-U", str(os.getuid()), "Music"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
     except (subprocess.TimeoutExpired, OSError):
         return False
     return r.returncode == 0
@@ -852,6 +858,17 @@ def get_playlist_names() -> tuple[bool, list[str] | str]:
     if not success:
         return False, playlists
     return True, [p["name"] for p in playlists]
+
+
+def is_subscription_playlist(name: str) -> bool:
+    """Whether an Apple Music (subscription) playlist named exactly ``name`` is
+    in the library. Music.app scripting can't move these."""
+    safe = _escape_for_applescript(name)
+    ok, out = run_applescript(
+        f'tell application "Music" to return (count of (every subscription playlist '
+        f'whose name is "{safe}")) > 0'
+    )
+    return ok and out.strip() == "true"
 
 
 def get_playlist_names_starting_with(prefix: str) -> tuple[bool, list[str] | str]:
@@ -2859,7 +2876,7 @@ def _ensure_music_frontmost() -> None:
     for _ in range(20):
         try:
             r = subprocess.run(
-                ["pgrep", "-x", "Music"],
+                ["pgrep", "-x", "-U", str(os.getuid()), "Music"],
                 capture_output=True,
                 text=True,
                 timeout=2,

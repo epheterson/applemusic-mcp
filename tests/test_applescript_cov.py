@@ -353,10 +353,20 @@ def test_playlist_names_starting_with_escapes_and_reports_errors(monkeypatch):
     assert 'starts with "a\\"b"' in seq.calls[0]
 
 
-def test_find_playlist_falls_back_to_apple_music_playlists_by_exact_name():
+def test_find_playlist_prefers_an_exact_apple_music_playlist_over_a_partial_own_one():
     script = asc._find_playlist_applescript("Replay 2018")
-    assert 'first subscription playlist whose name is "Replay 2018"' in script
-    assert script.index("folder playlist") < script.index("subscription playlist")
+    exact_sub = script.index('first subscription playlist whose name is "Replay 2018"')
+    assert script.index('first user playlist whose name is "Replay 2018"') < exact_sub
+    assert exact_sub < script.index('first user playlist whose name contains "Replay 2018"')
+
+
+def test_is_subscription_playlist(monkeypatch):
+    seq = Seq([(True, "true")])
+    setrun(monkeypatch, seq)
+    assert asc.is_subscription_playlist('Replay "2018"') is True
+    assert 'every subscription playlist whose name is "Replay \\"2018\\""' in seq.calls[0]
+    setrun(monkeypatch, Seq([(False, "-1743")]))
+    assert asc.is_subscription_playlist("Replay 2018") is False
 
 
 @pytest.mark.parametrize("reader", ["_get_playlists_bulk", "_get_playlists_slow"])
@@ -2493,7 +2503,7 @@ def test_music_running_asks_pgrep_not_system_events(monkeypatch):
 
     monkeypatch.setattr(asc.subprocess, "run", run)
     assert asc._music_running() is True
-    assert calls == [["pgrep", "-x", "Music"]]
+    assert calls == [["pgrep", "-x", "-U", str(asc.os.getuid()), "Music"]]
 
 
 def test_music_running_false_and_errors(monkeypatch):

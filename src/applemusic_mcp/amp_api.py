@@ -647,7 +647,11 @@ class ReplayError(Exception):
 def _replay_get(url: str, params: Optional[dict], action: str) -> Optional[dict]:
     """GET a Replay URL. None on 404 (no such period); ReplayError otherwise."""
     try:
-        r = requests.get(url, headers=_headers(), params=params, timeout=TIMEOUT)
+        headers = _headers()
+    except RuntimeError as e:  # the web token couldn't be fetched
+        raise ReplayError(str(e)) from e
+    try:
+        r = requests.get(url, headers=headers, params=params, timeout=TIMEOUT)
     except requests.exceptions.RequestException as e:
         raise ReplayError(f"could not reach Apple Music ({e.__class__.__name__})") from e
     note_status(r.status_code)
@@ -666,8 +670,9 @@ def replay_periods() -> list[dict]:
 
     Each is ``{"id": "year-2018" | "all-time", "period": "year" | "all-time",
     "year": int | None, "name": str, "playlist_id": str | None,
-    "playlist_name": str | None}``; the playlist is that period's "Replay 2018". [] means Replay has nothing for this
-    account (Replay off, or too new to have a summary)."""
+    "playlist_name": str | None}``; the playlist is that period's "Replay 2018".
+    [] means Replay has nothing for this account (Replay off, or too new to
+    have a summary)."""
     data = _replay_get(
         f"{AMP}/me/music-summaries/search",
         {

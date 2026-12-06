@@ -8,6 +8,7 @@ Strategy:
 
 import csv
 import json
+import types
 import time
 from typing import Optional
 from unittest.mock import MagicMock, patch
@@ -1053,42 +1054,49 @@ class TestPlaylistMoveToRoot:
         assert "Error" in result
 
 
-class TestPlaylistMoveSubscriptionFallback:
-    """Music.app scripting can't see Apple Music playlists such as Replay
-    (class subscription playlist), so a native move reports not found; the
-    web API can move them."""
+class TestPlaylistMoveSubscription:
+    """Music.app scripting can't move Apple Music playlists such as Replay
+    (class subscription playlist); the web API can, by exact name."""
 
     @pytest.fixture
     def native(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(
-            server.asc, "move_to_folder", lambda pl, folder: (False, "Playlist not found")
+            server.asc, "is_subscription_playlist", lambda name: name == "Replay 2018"
+        )
+        moved = []
+        monkeypatch.setattr(
+            server.asc, "move_to_folder", lambda pl, folder: (moved.append(pl), (True, "Moved"))[1]
         )
         api = MagicMock(return_value="Moved 'Replay 2018' into folder 'Replay'")
         monkeypatch.setattr(server, "_playlist_move_api", api)
-        return api
+        return types.SimpleNamespace(api=api, moved=moved)
 
-    def test_not_found_natively_moves_over_the_api(self, native):
+    def test_apple_music_playlist_moves_over_the_api(self, native):
         out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
-        native.assert_called_once_with("Replay 2018", "Replay")
+        native.api.assert_called_once_with("Replay 2018", "Replay")
+        assert native.moved == []
         assert out.startswith("Moved 'Replay 2018' into folder 'Replay'")
 
-    def test_nested_folder_path_does_not_fall_back(self, native):
-        out = server.playlist(action="move", playlist="Replay 2018", folder="Music/Replay")
-        native.assert_not_called()
-        assert "Playlist not found" in out
+    def test_own_playlist_with_a_similar_name_still_moves_natively(self, native):
+        server.playlist(action="move", playlist="Replay 2018 (copy)", folder="Replay")
+        native.api.assert_not_called()
+        assert native.moved == ["Replay 2018 (copy)"]
 
-    def test_without_sign_in_does_not_fall_back(self, native, monkeypatch):
+    def test_nested_folder_path_stays_native(self, native):
+        server.playlist(action="move", playlist="Replay 2018", folder="Music/Replay")
+        native.api.assert_not_called()
+
+    def test_without_sign_in_stays_native(self, native, monkeypatch):
         monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
-        out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
-        native.assert_not_called()
-        assert "Playlist not found" in out
+        server.playlist(action="move", playlist="Replay 2018", folder="Replay")
+        native.api.assert_not_called()
 
-    def test_music_level_does_not_fall_back(self, native, monkeypatch):
+    def test_music_level_stays_native(self, native, monkeypatch):
         monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
         server.playlist(action="move", playlist="Replay 2018", folder="Replay")
-        native.assert_not_called()
+        native.api.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
