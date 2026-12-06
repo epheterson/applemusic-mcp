@@ -1227,7 +1227,7 @@ class TestLibraryReplayRecap:
                 }
             ),
         )
-        out = server.library(action="replay_recap")
+        out = server.library(action="replay")
         assert "Apple Music Replay 2018: 1,234 minutes" in out
         assert "Playlist: Replay 2018 (pl.rp-abc)" in out
         assert "1. First - Api Artist (43 plays) 1" in out
@@ -1247,7 +1247,7 @@ class TestLibraryReplayRecap:
                 }
             ),
         )
-        out = server.library(action="replay_recap", year="2018", types="albums,artists")
+        out = server.library(action="replay", year="2018", types="albums,artists")
         assert call.calls[0].request.params["views"] == "top-albums,top-artists"
         assert "1. Album One - Some Artist (231 plays, 1008 min) a1" in out
         assert "1. Artist One (369 plays, 1570 min) r1" in out
@@ -1272,29 +1272,29 @@ class TestLibraryReplayRecap:
             json={"data": [_replay_entry("songs", str(i), f"S{i}") for i in (3, 4)]},
         )
         rows = json.loads(
-            server.library(action="replay_recap", year="all-time", offset=1, limit=0, format="json")
+            server.library(action="replay", year="all-time", offset=1, limit=0, format="json")
         )
         assert [(r["rank"], r["id"]) for r in rows["songs"]] == [(2, "2"), (3, "3"), (4, "4")]
         assert rows["songs_total"] == 4 and rows["replay"] == "All Time"
 
     def test_a_year_without_replay_lists_the_available_ones(self, replay_api):
         replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018, 2019))
-        out = server.library(action="replay_recap", year="2010")
+        out = server.library(action="replay", year="2010")
         assert out == "Error: no Replay for 2010. Available: all-time, 2019, 2018"
 
     def test_year_list(self, replay_api):
         replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018, 2019))
-        assert server.library(action="replay_recap", year="list") == (
+        assert server.library(action="replay", year="list") == (
             "Apple Music Replay periods: All Time, 2019, 2018"
         )
 
     def test_replay_off_says_how_to_turn_it_on(self, replay_api):
         replay_api.get(AMP + "/me/music-summaries/search", json={"data": []})
-        assert "music.apple.com/replay" in server.library(action="replay_recap")
+        assert "music.apple.com/replay" in server.library(action="replay")
 
     def test_replay_off_as_404_says_the_same(self, replay_api):
         replay_api.get(AMP + "/me/music-summaries/search", status=404, json={"errors": []})
-        assert "music.apple.com/replay" in server.library(action="replay_recap")
+        assert "music.apple.com/replay" in server.library(action="replay")
 
     def test_song_without_details_is_a_placeholder_kept_out_of_the_cache(self, replay_api):
         replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
@@ -1303,7 +1303,7 @@ class TestLibraryReplayRecap:
             json=_summary({"top-songs": {"data": [_replay_entry("songs", "99")]}}),
         )
         with patch.object(server, "extract_track_data") as extract:
-            rows = json.loads(server.library(action="replay_recap", format="json"))
+            rows = json.loads(server.library(action="replay", format="json"))
         extract.assert_not_called()
         assert rows["songs"][0]["name"] == "Unavailable song"
         assert rows["songs"][0]["explicit"] == "Unknown"
@@ -1315,7 +1315,7 @@ class TestLibraryReplayRecap:
     )
     def test_auth_and_throttle_errors_are_explained(self, replay_api, status, expected):
         replay_api.get(AMP + "/me/music-summaries/search", status=status, json={"errors": []})
-        assert server.library(action="replay_recap") == expected
+        assert server.library(action="replay") == expected
 
     def test_foreign_page_cursor_is_refused(self, replay_api):
         replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
@@ -1323,22 +1323,22 @@ class TestLibraryReplayRecap:
             AMP + "/me/music-summaries/year-2018",
             json=_summary({"top-songs": {"data": [], "next": "https://evil.example/x"}}),
         )
-        assert "invalid Replay page cursor" in server.library(action="replay_recap")
+        assert "invalid Replay page cursor" in server.library(action="replay")
 
     def test_malformed_summary_is_an_error_not_a_crash(self, replay_api):
         replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
         replay_api.get(AMP + "/me/music-summaries/year-2018", json={"data": []})
-        assert server.library(action="replay_recap").startswith("Error reading Apple Music Replay")
+        assert server.library(action="replay").startswith("Error reading Apple Music Replay")
 
     def test_unknown_types_are_rejected(self):
-        assert "types must be" in server.library(action="replay_recap", types="genres")
+        assert "types must be" in server.library(action="replay", types="genres")
 
     def test_signed_in_on_macos_reads_apple_not_music_app(self, replay_api, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
         replay_api.get(AMP + "/me/music-summaries/year-2018", json=_summary({}))
         with patch.object(server.asc, "get_playlist_names_starting_with") as names:
-            server.library(action="replay_recap")
+            server.library(action="replay")
         names.assert_not_called()
 
 
@@ -1381,7 +1381,7 @@ def replay_local(monkeypatch):
 
 class TestLibraryReplayRecapMusicApp:
     def test_reads_the_newest_replay_playlist_in_rank_order(self, replay_local):
-        out = server.library(action="replay_recap", limit=2)
+        out = server.library(action="replay", limit=2)
         assert replay_local.reads == [("Replay 2025", 0, 2)]
         assert out.startswith(
             "Apple Music Replay 2025, from your Replay 2025 playlist in Music.app"
@@ -1392,7 +1392,7 @@ class TestLibraryReplayRecapMusicApp:
 
     def test_past_year_and_offset_rank(self, replay_local):
         rows = json.loads(
-            server.library(action="replay_recap", year="2024", offset=10, limit=2, format="json")
+            server.library(action="replay", year="2024", offset=10, limit=2, format="json")
         )
         assert replay_local.reads == [("Replay 2024", 10, 2)]
         assert [(r["rank"], r["id"]) for r in rows["songs"]] == [(11, "PID11"), (12, "PID12")]
@@ -1400,26 +1400,26 @@ class TestLibraryReplayRecapMusicApp:
         assert rows["songs_total"] == 100 and rows["source"] == "Music.app"
 
     def test_year_list(self, replay_local):
-        assert server.library(action="replay_recap", year="list") == (
+        assert server.library(action="replay", year="list") == (
             "Replay playlists in Music.app: 2025, 2024"
         )
 
     def test_missing_year_lists_the_ones_in_music_app(self, replay_local):
-        out = server.library(action="replay_recap", year="2019")
+        out = server.library(action="replay", year="2019")
         assert out.startswith("Error: no Replay 2019 playlist in Music.app. Available: 2025, 2024.")
         assert "applemusic-mcp login" in out
 
     def test_all_time_reads_the_replay_all_time_playlist(self, replay_local):
         replay_local.lib["Replay All Time"] = 100
-        out = server.library(action="replay_recap", year="all-time", limit=1)
+        out = server.library(action="replay", year="all-time", limit=1)
         assert replay_local.reads == [("Replay All Time", 0, 1)]
         assert out.startswith("Apple Music Replay All Time, from your Replay All Time playlist")
-        assert server.library(action="replay_recap", year="list") == (
+        assert server.library(action="replay", year="list") == (
             "Replay playlists in Music.app: All Time, 2025, 2024"
         )
 
     def test_all_time_not_added_says_where_to_get_it(self, replay_local):
-        out = server.library(action="replay_recap", year="all-time")
+        out = server.library(action="replay", year="all-time")
         assert out.startswith("Error: no Replay All Time playlist in Music.app.")
         assert "Home page" in out and "applemusic-mcp login" in out
         assert replay_local.reads == []
@@ -1427,17 +1427,17 @@ class TestLibraryReplayRecapMusicApp:
     def test_no_replay_playlists_says_how_to_get_one(self, replay_local):
         for name in ("Replay 2024", "Replay 2025"):
             del replay_local.lib[name]
-        out = server.library(action="replay_recap")
+        out = server.library(action="replay")
         assert "No Replay playlists in your Music library" in out
         assert "Home page" in out and "applemusic-mcp login" in out
 
     def test_albums_or_artists_alone_need_the_sign_in(self, replay_local):
-        out = server.library(action="replay_recap", types="artists")
+        out = server.library(action="replay", types="artists")
         assert out.startswith("Error:") and "applemusic-mcp login" in out
         assert replay_local.reads == []
 
     def test_all_types_gives_songs_and_says_why(self, replay_local):
-        out = server.library(action="replay_recap", types="all", limit=1)
+        out = server.library(action="replay", types="all", limit=1)
         assert "1. Song 1 - Artist 1 PID1" in out
         assert out.endswith(
             "Top albums and artists need the Apple Music sign-in (`applemusic-mcp login`)."
@@ -1449,17 +1449,17 @@ class TestLibraryReplayRecapMusicApp:
             "get_playlist_names_starting_with",
             lambda prefix: (False, "Music got an error: -1743"),
         )
-        assert server.library(action="replay_recap") == "Error: Music got an error: -1743"
+        assert server.library(action="replay") == "Error: Music got an error: -1743"
 
     def test_music_level_uses_music_app_even_when_signed_in(self, replay_local, monkeypatch):
         monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
         monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
-        assert "Replay 2025 playlist in Music.app" in server.library(action="replay_recap")
+        assert "Replay 2025 playlist in Music.app" in server.library(action="replay")
 
     def test_music_level_without_music_app_explains(self, monkeypatch):
         monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
-        out = server.library(action="replay_recap")
+        out = server.library(action="replay")
         assert out.startswith("Error:") and "Music.app" in out
 
 
@@ -1480,29 +1480,29 @@ class TestLibraryReplayAdd:
         return [p.request.params["ids[playlists]"] for p in posts]
 
     def test_adds_every_replay_playlist_not_already_in_music_app(self, add_api):
-        out = server.library(action="replay_add")
+        out = server.library(action="replay", replay_action="add")
         assert self._added(add_api) == ["pl.rp-all,pl.rp-2024"]
         assert "Added to your library: Replay All Time, Replay 2024" in out
         assert "Already there: Replay 2025" in out
 
     def test_one_year(self, add_api):
-        out = server.library(action="replay_add", year="2024")
+        out = server.library(action="replay", replay_action="add", year="2024")
         assert self._added(add_api) == ["pl.rp-2024"]
         assert "Replay 2024" in out
 
     def test_nothing_to_add(self, add_api):
-        out = server.library(action="replay_add", year="2025")
+        out = server.library(action="replay", replay_action="add", year="2025")
         assert self._added(add_api) == []
         assert out == "Replay 2025 is already in your library."
 
     def test_unknown_year_lists_the_available_ones(self, add_api):
-        out = server.library(action="replay_add", year="2010")
+        out = server.library(action="replay", replay_action="add", year="2010")
         assert out.startswith("Error: no Replay for 2010")
         assert self._added(add_api) == []
 
     def test_off_macos_adds_without_checking_music_app(self, add_api, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
-        server.library(action="replay_add")
+        server.library(action="replay", replay_action="add")
         assert self._added(add_api) == ["pl.rp-all,pl.rp-2025,pl.rp-2024"]
 
     def test_add_failure_is_reported(self, replay_api, monkeypatch):
@@ -1510,20 +1510,29 @@ class TestLibraryReplayAdd:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2025))
         replay_api.post(server.BASE_URL + "/me/library", status=401)
-        out = server.library(action="replay_add")
+        out = server.library(action="replay", replay_action="add")
         assert out.startswith("Error adding Replay playlists:") and "login" in out
 
     def test_replay_off(self, replay_api):
         replay_api.get(AMP + "/me/music-summaries/search", json={"data": []})
-        assert "music.apple.com/replay" in server.library(action="replay_add")
+        assert "music.apple.com/replay" in server.library(action="replay", replay_action="add")
 
     def test_without_sign_in_says_how_in_music(self, replay_local):
-        out = server.library(action="replay_add")
+        out = server.library(action="replay", replay_action="add")
         assert "Replay: Your Top Music" in out and "applemusic-mcp login" in out
 
     def test_recap_points_to_replay_add_when_a_year_is_missing(self, replay_local):
-        out = server.library(action="replay_recap", year="2019")
-        assert "replay_add" in out
+        out = server.library(action="replay", year="2019")
+        assert "library(action='replay', replay_action='add')" in out
+
+    def test_unknown_replay_action(self):
+        out = server.library(action="replay", replay_action="delete")
+        assert out == "Error: replay_action must be recap (default) or add (got 'delete')"
+
+    def test_replay_action_recap_is_the_default(self, replay_local):
+        assert server.library(action="replay", replay_action="recap") == server.library(
+            action="replay"
+        )
 
 
 # ============================================================================

@@ -5268,7 +5268,7 @@ def playlist(
     auto_add: Optional[bool] = None,
     replace: str = "",
 ) -> str:
-    """Playlist and folder operations. Actions: list, folders (macOS — show the folder tree; folders are NOT in `list`), tracks, search, create, add, copy, move, path (macOS), remove, delete, rename. (move/remove/delete/rename work on every OS — via Music.app on macOS, via the web API on Windows/Linux. Only folders/path are macOS-only.) To find a playlist by name, use action='list' with filter='alice' (loose name match) rather than action='search', which searches the TRACKS inside a given playlist and needs a playlist param. action='tracks' returns one page: limit (default 500; 0 = every track) caps the tracks returned, offset pages through longer playlists, and the text header shows 'start-end of total' with a note when more remain; filter (loose match on track name or artist) is applied across the whole playlist, then paged. Folders support slash-separated paths (e.g. 'Summer/Chill/Deep'). For action='add', `track` accepts a song NAME, a catalog song id (a numeric id like '1440857781' — pins the EXACT edition, avoiding name/album version mismatches), or a library id; set auto_add=True to find tracks not already in the user's library — this is required to add catalog songs the user doesn't own. Note: adding a not-yet-owned catalog track to a Music.app-made playlist is two-step — it's added to the library over the API, then attached locally once iCloud syncs it down (usually seconds). If the sync is slow it may return "added to your library — re-run to attach"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes to the foreground as a last-resort sync nudge — expected, not a glitch. To SWAP one track for another, use action='add' with `replace`=<the old track to remove>: it adds the new track, confirms it actually persisted, and only THEN removes the old one — so if the add silently reverts (a Music.app bug), the old track is kept rather than lost."""
+    """Playlist and folder operations. Actions: list, folders (macOS — show the folder tree; folders are NOT in `list`), tracks, search, create, add, copy, move, path (macOS), remove, delete, rename. (move/remove/delete/rename work on every OS — via Music.app on macOS, via the web API on Windows/Linux. Only folders/path are macOS-only.) To find a playlist by name, use action='list' with filter='alice' (loose name match) rather than action='search', which searches the TRACKS inside a given playlist and needs a playlist param. action='tracks' returns one page: limit (default 500; 0 = every track) caps the tracks returned, offset pages through longer playlists, and the text header shows 'start-end of total' with a note when more remain; filter (loose match on track name or artist) is applied across the whole playlist, then paged. Folders support slash-separated paths (e.g. 'Summer/Chill/Deep'). Apple Music playlists in the library, such as 'Replay 2025', work here like any playlist; for the Replay stats or to add the Replay playlists, use library(action='replay'). For action='add', `track` accepts a song NAME, a catalog song id (a numeric id like '1440857781' — pins the EXACT edition, avoiding name/album version mismatches), or a library id; set auto_add=True to find tracks not already in the user's library — this is required to add catalog songs the user doesn't own. Note: adding a not-yet-owned catalog track to a Music.app-made playlist is two-step — it's added to the library over the API, then attached locally once iCloud syncs it down (usually seconds). If the sync is slow it may return "added to your library — re-run to attach"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes to the foreground as a last-resort sync nudge — expected, not a glitch. To SWAP one track for another, use action='add' with `replace`=<the old track to remove>: it adds the new track, confirms it actually persisted, and only THEN removes the old one — so if the add silently reverts (a Music.app bug), the old track is kept rather than lost."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "list":
@@ -5451,8 +5451,9 @@ def library(
     rate_action: str = "",
     stars: int = 0,
     year: str = "",
+    replay_action: str = "",
 ) -> str:
-    """Your library. Actions: search, add, recently_played, recently_added, replay_recap, replay_add, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay_recap' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). Each year includes the id of its Replay playlist. Signed in, it reads Apple directly; without the sign-in or at the music level it reads the "Replay YYYY" and "Replay All Time" playlists the user added to Music.app (top songs only, no play counts). action='replay_add' adds the Replay playlists to the library (year='' every one, or one year/'all-time'), skipping ones already there; it needs the sign-in. action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (developer token — generated or harvested — plus a media-user-token from `signin`); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app)."""
+    """Your library. Actions: search, add, recently_played, recently_added, replay, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). Each year includes the id of its Replay playlist. Signed in, it reads Apple directly; without the sign-in or at the music level it reads the "Replay YYYY" and "Replay All Time" playlists the user added to Music.app (top songs only, no play counts). replay_action='add' instead adds the Replay playlists to the library (year='' every one, or one year/'all-time'), skipping ones already there; it needs the sign-in. The Replay playlists then work like any playlist in the playlist tool. action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (developer token — generated or harvested — plus a media-user-token from `signin`); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app)."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "search":
@@ -5465,10 +5466,13 @@ def library(
         return _library_add(track, album, artist)
     elif action == "recently_played":
         return _library_recently_played(limit, format, export, full)
-    elif action == "replay_recap":
-        return _library_replay_recap(year, types, limit, offset, format, export, full)
-    elif action == "replay_add":
-        return _library_replay_add(year)
+    elif action == "replay":
+        sub = (replay_action or "recap").strip().lower()
+        if sub == "recap":
+            return _library_replay_recap(year, types, limit, offset, format, export, full)
+        if sub == "add":
+            return _library_replay_add(year)
+        return f"Error: replay_action must be recap (default) or add (got {replay_action!r})"
     elif action == "recently_added":
         return _library_recently_added(limit, format, export, full)
     elif action == "browse":
@@ -5507,7 +5511,7 @@ def library(
         else:
             return _library_snapshot_default()
     else:
-        return f"Unknown action: {action}. Use: search, add, recently_played, recently_added, replay_recap, replay_add, browse, favorites, rate, remove, snapshot"
+        return f"Unknown action: {action}. Use: search, add, recently_played, recently_added, replay, browse, favorites, rate, remove, snapshot"
 
 
 def _library_search(
@@ -5936,7 +5940,7 @@ _REPLAY_OFF_MSG = (
 
 
 def _replay_kinds(types: str) -> tuple[list[str], str | None]:
-    """Parse ``types`` for replay_recap: songs (default), albums, artists, all."""
+    """Parse ``types`` for the Replay recap: songs (default), albums, artists, all."""
     raw = [t.strip().lower() for t in (types or "songs").split(",") if t.strip()]
     if "all" in raw:
         return list(_REPLAY_KINDS), None
@@ -6107,7 +6111,7 @@ def _replay_error(e: "amp_api.ReplayError") -> str:
 
 def _library_replay_add(year: str) -> str:
     """Add Replay playlists to the library, so Music.app (and playlist actions)
-    see them. year='' adds every period; otherwise one, as in replay_recap."""
+    see them. year='' adds every period; otherwise one, as in the recap."""
     if _replay_from_music_app():
         return (
             "Adding Replay playlists for you needs the Apple Music sign-in. In Music, open "
@@ -6189,7 +6193,7 @@ def _library_replay_recap_music_app(
         return (
             "No Replay playlists in your Music library. Add them in Music from Replay: Your "
             "Top Music on the Home page (or music.apple.com/replay), or "
-            f"{_REPLAY_SIGN_IN} and library(action='replay_add') adds them for you."
+            f"{_REPLAY_SIGN_IN} and library(action='replay', replay_action='add') adds them for you."
         )
     available = ", ".join(periods)
     if y == "list":
@@ -6208,7 +6212,7 @@ def _library_replay_recap_music_app(
         return (
             f"Error: no Replay {'All Time' if all_time else year} playlist in Music.app. "
             f"Available: {available}. Add it in Music from Replay: Your Top Music on the "
-            f"Home page, or {_REPLAY_SIGN_IN} and library(action='replay_add') adds it."
+            f"Home page, or {_REPLAY_SIGN_IN} and library(action='replay', replay_action='add') adds it."
         )
     playlist = f"Replay {label}"
     ok, tracks, total = asc.get_playlist_tracks_page(playlist, offset, limit or 1000)
@@ -6236,7 +6240,7 @@ def _replay_output(
     export: str,
     full: bool,
 ) -> str:
-    """Render replay_recap sections as text, JSON or CSV, plus any export files."""
+    """Render Replay recap sections as text, JSON or CSV, plus any export files."""
     extra = ("rank", "plays", "minutes", "replay")
     exported = []
     if export in ("csv", "json"):
