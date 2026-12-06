@@ -530,17 +530,24 @@ def get_current_track() -> tuple[bool, dict]:
     return True, track_info
 
 
+def _music_running() -> bool:
+    """Whether Music.app is running, without launching it. A process lookup
+    needs no permission; asking System Events would need Automation access to
+    System Events, which only UI scripting should require."""
+    try:
+        r = subprocess.run(["pgrep", "-x", "Music"], capture_output=True, text=True, timeout=2)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return r.returncode == 0
+
+
 def now_playing_if_running() -> Optional[dict]:
-    """Native now-playing, but ONLY if Music.app is already running — checked via
-    System Events so this never launches the app just to peek. Returns a dict
+    """Native now-playing, but ONLY if Music.app is already running — checked by
+    process name so this never launches the app just to peek. Returns a dict
     ({state, name, artist, album, ...}) when Music is up, or None when it isn't
     running / nothing is playing / the read fails. Used to surface a web/native
     engine split without side effects."""
-    # `running of application "Music"` would launch it; System Events does not.
-    ok, out = run_applescript(
-        'tell application "System Events" to (exists (processes whose name is "Music"))'
-    )
-    if not ok or out.strip().lower() != "true":
+    if not _music_running():
         return None
     ok, info = get_current_track()
     if not ok or not isinstance(info, dict):
@@ -2848,20 +2855,16 @@ def _ensure_music_frontmost() -> None:
         subprocess.run(["open", "-a", "Music"], check=False, timeout=5)
     except (subprocess.TimeoutExpired, OSError):
         pass
-    # Cold launches can take 1-3s before Music is reachable via System Events.
+    # Cold launches can take 1-3s before the Music process exists.
     for _ in range(20):
         try:
             r = subprocess.run(
-                [
-                    "osascript",
-                    "-e",
-                    'tell application "System Events" to ' '(name of processes) contains "Music"',
-                ],
+                ["pgrep", "-x", "Music"],
                 capture_output=True,
                 text=True,
                 timeout=2,
             )
-            if r.returncode == 0 and r.stdout.strip() == "true":
+            if r.returncode == 0:
                 break
         except (subprocess.TimeoutExpired, OSError):
             pass

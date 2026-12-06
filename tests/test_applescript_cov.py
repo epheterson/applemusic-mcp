@@ -2407,7 +2407,7 @@ def test_run_applescript_allows_music_scripts_at_level(monkeypatch):
         "run",
         lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="ok", stderr=""),
     )
-    script = 'tell application "System Events" to (exists (processes whose name is "Music"))'
+    script = 'tell application "System Events" to get name of every process'
     assert _real_run_applescript(script) == (True, "ok")
     assert _real_run_applescript('tell application "Music" to play') == (True, "ok")
 
@@ -2482,3 +2482,42 @@ def test_move_to_folder_refuses_an_ambiguous_match(monkeypatch):
     setrun(monkeypatch, const(True, "ERROR:AMBIGUOUS_PL:2:Rock Classics; Rock Mix; "))
     ok, msg = asc.move_to_folder("Rock", "F")
     assert ok is False and "refusing to move" in msg and "Rock Classics" in msg
+
+
+def test_music_running_asks_pgrep_not_system_events(monkeypatch):
+    calls = []
+
+    def run(cmd, **k):
+        calls.append(cmd)
+        return types.SimpleNamespace(returncode=0, stdout="123\n", stderr="")
+
+    monkeypatch.setattr(asc.subprocess, "run", run)
+    assert asc._music_running() is True
+    assert calls == [["pgrep", "-x", "Music"]]
+
+
+def test_music_running_false_and_errors(monkeypatch):
+    monkeypatch.setattr(
+        asc.subprocess, "run", lambda cmd, **k: types.SimpleNamespace(returncode=1, stdout="")
+    )
+    assert asc._music_running() is False
+
+    def boom(cmd, **k):
+        raise OSError("no pgrep")
+
+    monkeypatch.setattr(asc.subprocess, "run", boom)
+    assert asc._music_running() is False
+
+
+def test_now_playing_if_running_skips_when_music_is_closed(monkeypatch):
+    monkeypatch.setattr(asc, "_music_running", lambda: False)
+    monkeypatch.setattr(asc, "run_applescript", lambda *a, **k: pytest.fail("scripted"))
+    monkeypatch.setattr(asc, "get_current_track", lambda: pytest.fail("read Music"))
+    assert asc.now_playing_if_running() is None
+
+
+def test_no_script_asks_system_events_whether_music_runs():
+    import inspect
+
+    src = inspect.getsource(asc)
+    assert "processes whose name" not in src and "name of processes" not in src
