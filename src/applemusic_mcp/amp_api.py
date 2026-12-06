@@ -617,3 +617,109 @@ def catalog_content_ratings(catalog_ids: list[str], storefront: str = "us") -> d
         except requests.exceptions.RequestException:
             continue
     return out
+
+
+# --- Replay ----------------------------------------------------------------
+#
+# Apple Music Replay (the yearly listening recap). The public API documents only
+# ``/me/music-summaries?filter[year]=latest``; the web player's Replay page uses
+# the fuller amp-api surface below, which lists every year the user has plus
+# all-time, and returns each period's top songs, albums and artists with the
+# items inline. Shapes verified live on 2026-12-06.
+
+REPLAY_VIEWS = {"songs": "top-songs", "albums": "top-albums", "artists": "top-artists"}
+_REPLAY_INCLUDES = {
+    "include[song-period-summaries]": "song",
+    "include[album-period-summaries]": "album",
+    "include[artist-period-summaries]": "artist",
+    "include[music-summaries]": "playlist",
+}
+
+
+class ReplayError(Exception):
+    """A Replay read failed; ``str()`` is the user-facing reason."""
+
+    def __init__(self, reason: str, status: Optional[int] = None):
+        super().__init__(reason)
+        self.status = status
+
+
+def _replay_get(url: str, params: Optional[dict], action: str) -> Optional[dict]:
+    """GET a Replay URL. None on 404 (no such period); ReplayError otherwise."""
+    try:
+        r = requests.get(url, headers=_headers(), params=params, timeout=TIMEOUT)
+    except requests.exceptions.RequestException as e:
+        raise ReplayError(f"could not reach Apple Music ({e.__class__.__name__})") from e
+    note_status(r.status_code)
+    if r.status_code == 404:
+        return None
+    if r.status_code != 200:
+        raise ReplayError(_err(r, action), r.status_code)
+    try:
+        return r.json()
+    except ValueError as e:
+        raise ReplayError("Apple Music returned an unreadable Replay response") from e
+
+
+def replay_periods() -> list[dict]:
+    """Every Replay period the user has, newest year first, all-time first of all.
+
+    Each is ``{"id": "year-2018" | "all-time", "period": "year" | "all-time",
+    "year": int | None, "name": str}``. [] means Replay has nothing for this
+    account (Replay off, or too new to have a summary)."""
+    data = _replay_get(
+        f"{AMP}/me/music-summaries/search",
+        {"period": "year,all-time", "fields[music-summaries]": "period,year,month,name"},
+        "Replay periods",
+    )
+    out = []
+    for d in (data or {}).get("data", []):
+        a = d.get("attributes") or {}
+        pid = d.get("id")
+        period = a.get("period")
+        if not pid or period not in ("year", "all-time"):
+            continue
+        year = a.get("year") if period == "year" else None
+        if period == "year" and not isinstance(year, int):
+            continue
+        out.append({"id": pid, "period": period, "year": year, "name": a.get("name") or pid})
+    out.sort(key=lambda p: (p["period"] != "all-time", -(p["year"] or 0)))
+    return out
+
+
+def replay_summary(period_id: str, kinds: list[str]) -> Optional[dict]:
+    """One Replay period with the requested top lists, every page followed.
+
+    Returns ``{"attributes": {...}, "playlist": {...} | None, "views": {kind: [entry]}}``
+    where each entry is the raw ``*-period-summaries`` resource (rank = list
+    order). None when the period doesn't exist."""
+    params = {"views": ",".join(REPLAY_VIEWS[k] for k in kinds), **_REPLAY_INCLUDES}
+    data = _replay_get(f"{AMP}/me/music-summaries/{period_id}", params, "Replay summary")
+    if data is None:
+        return None
+    items = data.get("data") or []
+    if not items or not isinstance(items[0], dict):
+        raise ReplayError("Apple Music returned an empty Replay summary")
+    summary = items[0]
+    playlist_data = ((summary.get("relationships") or {}).get("playlist") or {}).get("data") or []
+    views: dict[str, list] = {}
+    for kind in kinds:
+        view = (summary.get("views") or {}).get(REPLAY_VIEWS[kind]) or {}
+        entries = list(view.get("data") or [])
+        cursor, seen = view.get("next"), set()
+        while cursor:
+            # Follow only Apple's own relative Replay cursors, once each.
+            if not cursor.startswith("/v1/me/music-summaries") or cursor in seen:
+                raise ReplayError("Apple Music returned an invalid Replay page cursor")
+            seen.add(cursor)
+            page = _replay_get("https://amp-api.music.apple.com" + cursor, None, "Replay page")
+            if page is None:
+                break
+            entries.extend(page.get("data") or [])
+            cursor = page.get("next")
+        views[kind] = entries
+    return {
+        "attributes": summary.get("attributes") or {},
+        "playlist": playlist_data[0] if playlist_data else None,
+        "views": views,
+    }
