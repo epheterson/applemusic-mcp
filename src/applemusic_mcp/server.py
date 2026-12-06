@@ -6221,7 +6221,7 @@ def _library_replay_recap_music_app(
         label, head, header, {"songs": rows}, {"songs": total}, offset, format, export, full
     )
     if len(kinds) > 1 and format not in ("json", "csv", "none"):
-        out += f"\n\nTop albums and artists need the sign-in: {_REPLAY_SIGN_IN}."
+        out += "\n\nTop albums and artists need the Apple Music sign-in (`applemusic-mcp login`)."
     return out
 
 

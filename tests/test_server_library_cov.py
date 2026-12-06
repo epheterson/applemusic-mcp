@@ -1439,7 +1439,9 @@ class TestLibraryReplayRecapMusicApp:
     def test_all_types_gives_songs_and_says_why(self, replay_local):
         out = server.library(action="replay_recap", types="all", limit=1)
         assert "1. Song 1 - Artist 1 PID1" in out
-        assert "Top albums and artists need" in out
+        assert out.endswith(
+            "Top albums and artists need the Apple Music sign-in (`applemusic-mcp login`)."
+        )
 
     def test_music_app_failure_is_reported(self, replay_local, monkeypatch):
         monkeypatch.setattr(
