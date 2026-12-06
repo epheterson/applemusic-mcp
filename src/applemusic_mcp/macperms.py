@@ -11,7 +11,9 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import struct
+import subprocess
 import sys
+import time
 from typing import Optional
 
 from .capabilities import Level
@@ -83,23 +85,47 @@ def accessibility() -> Optional[bool]:
         return None
 
 
-def _automation_line(label: str, bundle_id: str, app: str, who: str) -> str:
+_COL = 27  # label column width, so the states line up
+_INDENT = "      "
+
+
+def _row(label: str, state: str) -> str:
+    return f"  {label:<{_COL}}{state}".rstrip()
+
+
+def _start_hidden(bundle_id: str) -> None:
+    """Launch a background app without bringing it forward."""
+    subprocess.run(["open", "-g", "-j", "-b", bundle_id], capture_output=True, timeout=5)
+
+
+def _automation_rows(app: str, bundle_id: str, used_for: str, who: str) -> list[str]:
     state = automation(bundle_id)
-    if state == ALLOWED:
-        return f"  {label}: allowed"
+    if state == NOT_RUNNING and bundle_id == "com.apple.systemevents":
+        # A background agent macOS starts on demand; start it so it can be read.
+        try:
+            _start_hidden(bundle_id)
+        except (subprocess.SubprocessError, OSError):
+            pass
+        for _ in range(10):
+            time.sleep(0.2)
+            state = automation(bundle_id)
+            if state != NOT_RUNNING:
+                break
+    label = f"Automation > {app}"
+    shown = {
+        ALLOWED: "allowed",
+        DENIED: "denied",
+        NOT_ASKED: "not asked yet (macOS asks on first use)",
+        NOT_RUNNING: f"not checked (open {app} and run this again)",
+    }.get(state, "couldn't check")
+    rows = [_row(label, shown), f"{_INDENT}Used for: {used_for}"]
     if state == DENIED:
-        return (
-            f"  {label}: denied. Turn it on in System Settings > Privacy & Security > "
-            f"Automation > {who} > {app}. If it isn't listed, reset it with "
-            "`tccutil reset AppleEvents <the app's bundle id>` and you'll be asked again."
-        )
-    if state == NOT_ASKED:
-        return f"  {label}: not asked yet; macOS asks the first time it's used"
-    if state == NOT_RUNNING:
-        if app == "System Events":
-            return f"  {label}: not checked, it starts on first use"
-        return f"  {label}: not checked, {app} isn't running"
-    return f"  {label}: couldn't check"
+        rows += [
+            f"{_INDENT}Fix: System Settings > Privacy & Security > Automation > {who} > {app}",
+            f"{_INDENT}Not listed? `tccutil reset AppleEvents <the app's bundle id>`, "
+            "then you're asked again",
+        ]
+    return rows
 
 
 def report_lines(level: Level, who: str) -> list[str]:
@@ -107,34 +133,30 @@ def report_lines(level: Level, who: str) -> list[str]:
     macOS asks (e.g. "your terminal"). Empty off macOS."""
     if sys.platform != "darwin":
         return []
-    lines = [
-        f"macOS permissions (granted to {who}):",
-        _automation_line("Control Music", "com.apple.Music", "Music", who),
-    ]
+    lines = [f"macOS permissions (granted to {who}):"]
+    lines += _automation_rows(
+        "Music", "com.apple.Music", "your library, playlists and playback in Music.app", who
+    )
     if level.web:
-        lines.append(
-            _automation_line(
-                "Control Safari (web player, sign-in)", "com.apple.Safari", "Safari", who
-            )
+        lines += _automation_rows(
+            "Safari", "com.apple.Safari", "signing in, and the Safari web player", who
         )
     if level.ui:
         trusted = accessibility()
-        if trusted:
-            lines.append("  Accessibility (UI scripting): granted")
-        elif trusted is False:
+        state = {True: "granted", False: "not granted"}.get(trusted, "couldn't check")
+        lines += [
+            _row("Accessibility", state),
+            f"{_INDENT}Used for: playing catalog songs that aren't in your library, and "
+            "catalog search without the sign-in (clicks in Music.app)",
+        ]
+        if trusted is False:
             lines.append(
-                "  Accessibility (UI scripting): not granted. System Settings > Privacy & "
-                f"Security > Accessibility > {who}. Only playing catalog songs in Music.app "
-                "needs it."
+                f"{_INDENT}Fix: System Settings > Privacy & Security > Accessibility > {who}"
             )
-        else:
-            lines.append("  Accessibility (UI scripting): couldn't check")
-        lines.append(
-            _automation_line(
-                "Control System Events (UI scripting)",
-                "com.apple.systemevents",
-                "System Events",
-                who,
-            )
+        lines += _automation_rows(
+            "System Events",
+            "com.apple.systemevents",
+            "the clicks and keystrokes above (macOS routes them through System Events)",
+            who,
         )
     return lines

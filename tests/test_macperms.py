@@ -36,45 +36,65 @@ def test_music_level_checks_only_music(monkeypatch):
     lines = macperms.report_lines(capabilities.parse("music", None), "your terminal")
     assert lines == [
         "macOS permissions (granted to your terminal):",
-        "  Control Music: allowed",
+        "  Automation > Music         allowed",
+        "      Used for: your library, playlists and playback in Music.app",
     ]
 
 
 def test_web_level_adds_safari(monkeypatch):
     _fake(monkeypatch, ALL_OK, False)
     lines = macperms.report_lines(capabilities.parse("web", None), "your terminal")
-    assert "  Control Safari (web player, sign-in): allowed" in lines
+    assert "  Automation > Safari        allowed" in lines
+    assert "      Used for: signing in, and the Safari web player" in lines
     assert not any("Accessibility" in line for line in lines)
 
 
 def test_ui_scripting_adds_accessibility_and_system_events(monkeypatch):
-    states = dict(ALL_OK, **{"com.apple.systemevents": macperms.NOT_RUNNING})
-    _fake(monkeypatch, states, False)
+    _fake(monkeypatch, ALL_OK, False)
     lines = macperms.report_lines(capabilities.parse(None, None), "your terminal")
-    assert any(
-        line.startswith("  Accessibility (UI scripting): not granted. System Settings")
-        for line in lines
+    i = lines.index("  Accessibility              not granted")
+    assert lines[i + 1].startswith("      Used for: playing catalog songs that aren't in your")
+    assert lines[i + 2] == (
+        "      Fix: System Settings > Privacy & Security > Accessibility > your terminal"
     )
-    assert "  Control System Events (UI scripting): not checked, it starts on first use" in lines
+    assert "  Automation > System Events allowed" in lines
+
+
+def test_system_events_not_running_is_started_then_checked(monkeypatch):
+    states = iter([macperms.NOT_RUNNING, macperms.ALLOWED])
+    started = []
+    monkeypatch.setattr(macperms.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        macperms,
+        "automation",
+        lambda b: next(states) if b == "com.apple.systemevents" else macperms.ALLOWED,
+    )
+    monkeypatch.setattr(macperms, "accessibility", lambda: True)
+    monkeypatch.setattr(macperms, "_start_hidden", lambda b: started.append(b))
+    monkeypatch.setattr(macperms.time, "sleep", lambda s: None)
+    lines = macperms.report_lines(capabilities.parse(None, None), "your terminal")
+    assert started == ["com.apple.systemevents"]
+    assert "  Automation > System Events allowed" in lines
 
 
 def test_denied_gives_the_fix_and_the_reset(monkeypatch):
     _fake(monkeypatch, dict(ALL_OK, **{"com.apple.Music": macperms.DENIED}), True)
     lines = macperms.report_lines(capabilities.parse("music", None), "your terminal")
-    assert lines[1] == (
-        "  Control Music: denied. Turn it on in System Settings > Privacy & Security > "
-        "Automation > your terminal > Music. If it isn't listed, reset it with "
-        "`tccutil reset AppleEvents <the app's bundle id>` and you'll be asked again."
-    )
+    assert lines[1:] == [
+        "  Automation > Music         denied",
+        "      Used for: your library, playlists and playback in Music.app",
+        "      Fix: System Settings > Privacy & Security > Automation > your terminal > Music",
+        "      Not listed? `tccutil reset AppleEvents <the app's bundle id>`, then you're asked again",
+    ]
 
 
 def test_not_asked_and_not_running(monkeypatch):
     _fake(monkeypatch, dict(ALL_OK, **{"com.apple.Music": macperms.NOT_ASKED}), True)
     lines = macperms.report_lines(capabilities.parse("music", None), "your terminal")
-    assert lines[1] == "  Control Music: not asked yet; macOS asks the first time it's used"
+    assert lines[1] == "  Automation > Music         not asked yet (macOS asks on first use)"
     _fake(monkeypatch, dict(ALL_OK, **{"com.apple.Music": macperms.NOT_RUNNING}), True)
     lines = macperms.report_lines(capabilities.parse("music", None), "your terminal")
-    assert lines[1] == "  Control Music: not checked, Music isn't running"
+    assert lines[1] == "  Automation > Music         not checked (open Music and run this again)"
 
 
 def test_cli_status_prints_the_permissions_for_the_terminal(monkeypatch, tmp_path, capsys):
