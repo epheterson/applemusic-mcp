@@ -1554,6 +1554,12 @@ def _playlist_move_api(playlist: str, folder: str) -> str:
             "move_playlist", {"playlist": playlist, "folder": folder, "via": "api"}
         )
         return f"Moved '{playlist}' into folder '{folder}'"
+    if "Unable to set parent" in msg:
+        # What Apple returns when the playlist is already in that folder.
+        return (
+            f"Error: Apple Music couldn't move '{playlist}'. It may already be in "
+            f"'{folder}'."
+        )
     return f"Error: {msg}"
 
 
@@ -6127,7 +6133,7 @@ def _library_replay_add(year: str) -> str:
         return "Error: Apple Music sent no Replay playlist to add."
     have: set[str] = set()
     if APPLESCRIPT_AVAILABLE:
-        ok, names = asc.get_playlist_names()
+        ok, names = asc.get_playlist_names_starting_with("Replay ")
         if ok:
             have = set(names)
     already = [p["playlist_name"] for p in targets if p.get("playlist_name") in have]
@@ -6173,7 +6179,7 @@ def _library_replay_recap_music_app(
         return f"Error: Music.app has only the Replay songs playlists; {_REPLAY_SIGN_IN}."
     y = (year or "").strip().lower()
     all_time = y.replace("_", "-").replace(" ", "-") in ("all-time", "alltime", "all")
-    ok, names = asc.get_playlist_names()
+    ok, names = asc.get_playlist_names_starting_with("Replay ")
     if not ok:
         return f"Error: {names}"
     found = {m.group(1) for n in names if (m := _REPLAY_LOCAL_RE.fullmatch(n))}

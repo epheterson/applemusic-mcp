@@ -113,8 +113,9 @@ def _name_contains_clause(track_name: str) -> str:
 def _find_playlist_applescript(safe_name: str) -> str:
     """Generate AppleScript code to find a playlist by name.
 
-    Tries user playlists first (exact, then partial match), then falls
-    back to folder playlists (exact, then partial match).
+    Tries user playlists first (exact, then partial match), then folder
+    playlists (exact, then partial match), then Apple Music (subscription)
+    playlists such as Replay by exact name.
 
     Args:
         safe_name: Already-escaped playlist name
@@ -139,7 +140,13 @@ def _find_playlist_applescript(safe_name: str) -> str:
                         -- Partial match on folder playlists
                         set targetPlaylist to first folder playlist whose name contains "{safe_name}"
                     on error
-                        return "ERROR:Playlist not found"
+                        try
+                            -- Apple Music playlists in the library (Replay and
+                            -- other subscription playlists), exact name only
+                            set targetPlaylist to first subscription playlist whose name is "{safe_name}"
+                        on error
+                            return "ERROR:Playlist not found"
+                        end try
                     end try
                 end try
             end try
@@ -814,6 +821,22 @@ def get_playlist_names() -> tuple[bool, list[str] | str]:
     if not success:
         return False, playlists
     return True, [p["name"] for p in playlists]
+
+
+def get_playlist_names_starting_with(prefix: str) -> tuple[bool, list[str] | str]:
+    """Names of every playlist starting with ``prefix``, of any kind.
+
+    Unlike ``get_playlist_names`` this includes Apple Music (subscription)
+    playlists such as "Replay 2025", which ``every user playlist`` leaves out."""
+    script = f"""
+    tell application "Music" to set pNames to name of every playlist whose name starts with "{_escape_for_applescript(prefix)}"
+    set AppleScript's text item delimiters to linefeed
+    return pNames as text
+    """
+    success, output = run_applescript(script)
+    if not success:
+        return False, output
+    return True, [n for n in output.split("\n") if n]
 
 
 _BAD_LIMIT = "limit must be an integer"

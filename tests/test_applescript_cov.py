@@ -335,6 +335,30 @@ def test_get_playlist_names_is_one_script(monkeypatch):
     assert "count of tracks" not in seq.calls[0]
 
 
+def test_playlist_names_starting_with_includes_apple_music_playlists(monkeypatch):
+    # Replay playlists are subscription playlists: `every user playlist` misses them.
+    seq = Seq([(True, "Replay 2025\nReplay All Time")])
+    setrun(monkeypatch, seq)
+    assert asc.get_playlist_names_starting_with("Replay ") == (
+        True,
+        ["Replay 2025", "Replay All Time"],
+    )
+    assert 'name of every playlist whose name starts with "Replay "' in seq.calls[0]
+
+
+def test_playlist_names_starting_with_escapes_and_reports_errors(monkeypatch):
+    seq = Seq([(False, "Not authorized (-1743)")])
+    setrun(monkeypatch, seq)
+    assert asc.get_playlist_names_starting_with('a"b') == (False, "Not authorized (-1743)")
+    assert 'starts with "a\\"b"' in seq.calls[0]
+
+
+def test_find_playlist_falls_back_to_apple_music_playlists_by_exact_name():
+    script = asc._find_playlist_applescript("Replay 2018")
+    assert 'first subscription playlist whose name is "Replay 2018"' in script
+    assert script.index("folder playlist") < script.index("subscription playlist")
+
+
 def test_get_playlist_names_logic_error_falls_back_to_full_read(monkeypatch):
     seq = Seq(
         [
@@ -535,12 +559,12 @@ def test_get_playlist_tracks_bulk_clamps_limit(monkeypatch, limit, expected):
     script = recorder.calls[0]
 
     assert expected in script
-    assert (
-        "if maxTracks < startPos then return output" in script
-    ), "an empty page must return before the range"
-    assert (
-        "if maxTracks > trackCount then set maxTracks to trackCount" in script
-    ), "a range past the end of the playlist is an error, not a truncation"
+    assert "if maxTracks < startPos then return output" in script, (
+        "an empty page must return before the range"
+    )
+    assert "if maxTracks > trackCount then set maxTracks to trackCount" in script, (
+        "a range past the end of the playlist is an error, not a truncation"
+    )
 
 
 def _track_lines(start, count):
@@ -562,9 +586,9 @@ def test_get_playlist_tracks_bulk_offsets_the_range(monkeypatch):
     assert "set startPos to 10 + 1" in script
     assert "set maxTracks to 15" in script
     assert "tracks startPos thru maxTracks of targetPlaylist" in script
-    assert (
-        "if startPos > trackCount then return output" in script
-    ), "an offset past the end must return the total, not raise -1728"
+    assert "if startPos > trackCount then return output" in script, (
+        "an offset past the end must return the total, not raise -1728"
+    )
 
 
 def test_get_playlist_tracks_slow_offsets_the_range(monkeypatch):
@@ -2356,7 +2380,9 @@ def test_run_applescript_refuses_ui_verbs_without_flag(monkeypatch, script):
 def test_run_applescript_allows_music_scripts_at_level(monkeypatch):
     monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
     monkeypatch.setattr(
-        asc.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="ok", stderr="")
+        asc.subprocess,
+        "run",
+        lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="ok", stderr=""),
     )
     script = 'tell application "System Events" to (exists (processes whose name is "Music"))'
     assert _real_run_applescript(script) == (True, "ok")
@@ -2367,7 +2393,9 @@ def test_run_applescript_ui_verbs_allowed_with_flag(monkeypatch):
     monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
     monkeypatch.setenv("APPLEMUSIC_ALLOW_UI", "1")
     monkeypatch.setattr(
-        asc.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="ok", stderr="")
+        asc.subprocess,
+        "run",
+        lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="ok", stderr=""),
     )
     assert _real_run_applescript('tell application "System Events" to key code 53') == (True, "ok")
 

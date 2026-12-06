@@ -1337,7 +1337,7 @@ class TestLibraryReplayRecap:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
         replay_api.get(AMP + "/me/music-summaries/year-2018", json=_summary({}))
-        with patch.object(server.asc, "get_playlist_names") as names:
+        with patch.object(server.asc, "get_playlist_names_starting_with") as names:
             server.library(action="replay_recap")
         names.assert_not_called()
 
@@ -1369,7 +1369,9 @@ def replay_local(monkeypatch):
         total = lib[name]
         return True, [_local_song(i + 1) for i in range(offset, min(total, offset + limit))], total
 
-    monkeypatch.setattr(server.asc, "get_playlist_names", lambda: (True, list(lib)))
+    monkeypatch.setattr(
+        server.asc, "get_playlist_names_starting_with", lambda prefix: (True, list(lib))
+    )
     monkeypatch.setattr(server.asc, "get_playlist_tracks_page", page)
     monkeypatch.setattr(
         server.amp_api, "_headers", MagicMock(side_effect=AssertionError("network"))
@@ -1441,7 +1443,9 @@ class TestLibraryReplayRecapMusicApp:
 
     def test_music_app_failure_is_reported(self, replay_local, monkeypatch):
         monkeypatch.setattr(
-            server.asc, "get_playlist_names", lambda: (False, "Music got an error: -1743")
+            server.asc,
+            "get_playlist_names_starting_with",
+            lambda prefix: (False, "Music got an error: -1743"),
         )
         assert server.library(action="replay_recap") == "Error: Music got an error: -1743"
 
@@ -1462,7 +1466,9 @@ class TestLibraryReplayAdd:
     def add_api(self, replay_api, monkeypatch):
         monkeypatch.setattr(server, "get_headers", lambda: {})
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-        monkeypatch.setattr(server.asc, "get_playlist_names", lambda: (True, ["Replay 2025"]))
+        monkeypatch.setattr(
+            server.asc, "get_playlist_names_starting_with", lambda prefix: (True, ["Replay 2025"])
+        )
         replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2024, 2025))
         replay_api.post(server.BASE_URL + "/me/library", status=202)
         return replay_api

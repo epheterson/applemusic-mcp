@@ -342,6 +342,18 @@ class TestPlaylistMoveApi:
         assert "Moved" in result
         assert "Summer" in result
 
+    def test_unable_to_set_parent_says_it_may_already_be_there(self, monkeypatch):
+        monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
+        monkeypatch.setattr(server.amp_api, "resolve_folder_id", lambda name: "f.folder1")
+        monkeypatch.setattr(
+            server.amp_api,
+            "move_playlist_to_folder",
+            lambda pid, fid: (False, 'status 500: {"detail":"Unable to set parent"}'),
+        )
+        result = server._playlist_move_api("Replay 2015", "Replay")
+        assert result.startswith("Error: Apple Music couldn't move 'Replay 2015'")
+        assert "may already be in 'Replay'" in result
+
     def test_move_to_folder_creates_folder(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
         monkeypatch.setattr(server.amp_api, "resolve_folder_id", lambda name: None)
