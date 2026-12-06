@@ -1282,11 +1282,42 @@ class TestLibraryReplayRecap:
         out = server.library(action="replay", year="2010")
         assert out == "Error: no Replay for 2010. Available: all-time, 2019, 2018"
 
-    def test_year_list(self, replay_api):
+    def test_year_list_shows_each_playlist_and_whether_it_is_in_the_library(
+        self, replay_api, monkeypatch
+    ):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server, "get_storefront", lambda: "us")
+        monkeypatch.setattr(
+            server.asc, "get_playlist_names_starting_with", lambda prefix: (True, ["Replay 2019"])
+        )
         replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018, 2019))
         assert server.library(action="replay", year="list") == (
-            "Apple Music Replay periods: All Time, 2019, 2018"
+            "Apple Music Replay:\n"
+            "All Time: Replay All Time https://music.apple.com/us/playlist/replay-all-time/pl.rp-all\n"
+            "2019: Replay 2019 https://music.apple.com/us/playlist/replay-2019/pl.rp-2019"
+            " (in your library)\n"
+            "2018: Replay 2018 https://music.apple.com/us/playlist/replay-2018/pl.rp-2018\n"
+            "Play one with playback(action='play', url=<its link>), or add it with "
+            "library(action='replay', replay_action='add', year=...)."
         )
+        rows = json.loads(server.library(action="replay", year="list", format="json"))
+        assert rows[1] == {
+            "id": "year-2019",
+            "name": "2019",
+            "year": 2019,
+            "playlist_id": "pl.rp-2019",
+            "playlist_name": "Replay 2019",
+            "url": "https://music.apple.com/us/playlist/replay-2019/pl.rp-2019",
+            "in_library": True,
+        }
+        assert rows[2]["in_library"] is False
+
+    def test_year_list_off_macos_leaves_library_status_unknown(self, replay_api, monkeypatch):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+        replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
+        rows = json.loads(server.library(action="replay", year="list", format="json"))
+        assert rows[1]["in_library"] is None
+        assert "in your library" not in server.library(action="replay", year="list")
 
     def test_replay_off_says_how_to_turn_it_on(self, replay_api):
         replay_api.get(AMP + "/me/music-summaries/search", json={"data": []})

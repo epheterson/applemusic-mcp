@@ -1556,10 +1556,7 @@ def _playlist_move_api(playlist: str, folder: str) -> str:
         return f"Moved '{playlist}' into folder '{folder}'"
     if "Unable to set parent" in msg:
         # What Apple returns when the playlist is already in that folder.
-        return (
-            f"Error: Apple Music couldn't move '{playlist}'. It may already be in "
-            f"'{folder}'."
-        )
+        return f"Error: Apple Music couldn't move '{playlist}'. It may already be in '{folder}'."
     return f"Error: {msg}"
 
 
@@ -6050,10 +6047,7 @@ def _library_replay_recap(
         if not periods:
             return _REPLAY_OFF_MSG
         if (year or "").strip().lower() == "list":
-            names = [p["name"] for p in periods]
-            if format == "json":
-                return json.dumps([{k: p[k] for k in ("id", "name", "year")} for p in periods])
-            return "Apple Music Replay periods: " + ", ".join(names)
+            return _replay_list(periods, format)
         period, err = _replay_pick_period(periods, year)
         if err:
             return err
@@ -6101,6 +6095,53 @@ def _library_replay_recap(
     return _replay_output(label, head, header, sections, totals, offset, format, export, full)
 
 
+def _replay_playlists_in_library() -> set[str] | None:
+    """Names of the Replay playlists in Music.app, or None when that can't be
+    told (no Music.app, or it failed)."""
+    if not APPLESCRIPT_AVAILABLE:
+        return None
+    ok, names = asc.get_playlist_names_starting_with("Replay ")
+    return set(names) if ok else None
+
+
+def _replay_list(periods: list[dict], format: str) -> str:
+    """Every Replay period with its playlist and whether it's in the library."""
+    have = _replay_playlists_in_library()
+    storefront = get_storefront()
+    rows = []
+    for p in periods:
+        name = p.get("playlist_name") or f"Replay {p['name']}"
+        pid = p.get("playlist_id")
+        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+        url = f"https://music.apple.com/{storefront}/playlist/{slug}/{pid}" if pid else None
+        rows.append(
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "year": p["year"],
+                "playlist_id": pid,
+                "playlist_name": name,
+                "url": url,
+                "in_library": None if have is None else name in have,
+            }
+        )
+    if format == "json":
+        return json.dumps(rows)
+    lines = ["Apple Music Replay:"]
+    for r in rows:
+        line = f"{r['name']}: {r['playlist_name']}"
+        if r["url"]:
+            line += f" {r['url']}"
+        if r["in_library"]:
+            line += " (in your library)"
+        lines.append(line)
+    lines.append(
+        "Play one with playback(action='play', url=<its link>), or add it with "
+        "library(action='replay', replay_action='add', year=...)."
+    )
+    return "\n".join(lines)
+
+
 def _replay_error(e: "amp_api.ReplayError") -> str:
     if e.status in (401, 403):
         return _SESSION_EXPIRED_MSG
@@ -6135,11 +6176,7 @@ def _library_replay_add(year: str) -> str:
     targets = [p for p in targets if p.get("playlist_id")]
     if not targets:
         return "Error: Apple Music sent no Replay playlist to add."
-    have: set[str] = set()
-    if APPLESCRIPT_AVAILABLE:
-        ok, names = asc.get_playlist_names_starting_with("Replay ")
-        if ok:
-            have = set(names)
+    have = _replay_playlists_in_library() or set()
     already = [p["playlist_name"] for p in targets if p.get("playlist_name") in have]
     new = [p for p in targets if p.get("playlist_name") not in have]
     if not new:
