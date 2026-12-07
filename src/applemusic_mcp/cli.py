@@ -110,8 +110,8 @@ def _login_safari():
         save_user_token(res)
         print("Signed in via Safari — no Chrome needed (the developer token is fetched")
         print("automatically). Playback uses Music.app on macOS. For the cross-platform")
-        print("web player, run with `uvx --with 'applemusic-mcp[browser]' applemusic-mcp`")
-        print("(or `pip install 'applemusic-mcp[browser]'`) and set mode=web.")
+        print("web player, start the server with `uvx --with 'applemusic-mcp[browser]' applemusic-mcp")
+        print("serve` in your MCP client (or `pip install 'applemusic-mcp[browser]'`) and set mode=web.")
         return 0
 
     print(res)  # the specific reason (setting off / not signed in)

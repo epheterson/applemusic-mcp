@@ -28,14 +28,26 @@ def rec(monkeypatch):
 # --- AppleScript finders: an ID is matched exactly, before any name ---------
 
 
-@pytest.mark.parametrize("finder", ["_find_playlist_applescript", "_unambiguous_playlist_applescript"])
-def test_finders_take_a_persistent_id_exactly(finder):
+@pytest.mark.parametrize(
+    "finder", ["_find_playlist_applescript", "_unambiguous_playlist_applescript"]
+)
+def test_finders_try_the_id_before_any_name(finder):
     script = getattr(asc, finder)(PID)
-    assert f'first playlist whose persistent ID is "{PID}"' in script
-    assert "name is" not in script and "name contains" not in script
+    by_id = script.index(f'first playlist whose persistent ID is "{PID}"')
+    # A playlist whose NAME is 16 hex digits still resolves, by name, after the ID.
+    assert by_id < script.index(f'name is "{PID}"')
+    assert "if targetPlaylist is missing value then" in script
 
 
-@pytest.mark.parametrize("finder", ["_find_playlist_applescript", "_unambiguous_playlist_applescript"])
+def test_destructive_lookup_by_id_still_refuses_built_ins():
+    script = asc._unambiguous_playlist_applescript(PID)
+    assert script.rstrip().endswith("end if")
+    assert script.index("persistent ID is") < script.index("special kind of targetPlaylist")
+
+
+@pytest.mark.parametrize(
+    "finder", ["_find_playlist_applescript", "_unambiguous_playlist_applescript"]
+)
 def test_finders_treat_other_text_as_a_name(finder):
     script = getattr(asc, finder)("Road Trip")
     assert "persistent ID is" not in script
@@ -55,12 +67,14 @@ def test_play_by_id(rec):
 
 
 def test_same_name_refusal_lists_ids_counts_and_folders(rec):
-    rec.text = "ERROR:AMBIGUOUS_EXACT:2:1111111111111111~12~Road;2222222222222222~0~;"
+    rec.text = (
+        "ERROR:AMBIGUOUS_EXACT:2:\n1111111111111111|||12|||Road; Trip\n2222222222222222|||0|||"
+    )
     ok, msg = asc.delete_playlist("Mix")
     assert ok is False
     assert msg == (
         "2 playlists are named exactly 'Mix'; refusing to delete any of them. "
-        "Pass one's ID instead: 1111111111111111 (12 songs, in folder 'Road'), "
+        "Pass one's ID instead: 1111111111111111 (12 songs, in folder 'Road; Trip'), "
         "2222222222222222 (0 songs, top level)."
     )
 
@@ -71,13 +85,51 @@ def test_same_name_script_reports_ids(rec):
     assert "persistent ID of" in script and "parent" in script
 
 
-def test_server_resolve_takes_an_id_without_any_lookup(monkeypatch):
+def test_server_resolve_takes_an_id_and_keeps_its_name(monkeypatch):
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+    monkeypatch.setattr(server.asc, "playlist_name_by_id", lambda pid: "Road Trip")
     monkeypatch.setattr(
         server, "_find_api_playlist_by_name", lambda n: pytest.fail("looked up by name")
     )
-    r = server._resolve_playlist(PID)
-    assert (r.persistent_id, r.applescript_name, r.api_id, r.error) == (PID, PID, None, None)
+    r = server._resolve_playlist(PID.lower())
+    assert (r.persistent_id, r.applescript_name, r.name, r.api_id, r.error) == (
+        PID,
+        PID,
+        "Road Trip",
+        None,
+        None,
+    )
+
+
+def test_server_resolve_treats_a_hex_name_that_is_no_id_as_a_name(monkeypatch):
+    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+    monkeypatch.setattr(server.asc, "playlist_name_by_id", lambda pid: None)
+    monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda n: ("p.hex", None))
+    assert server._resolve_playlist(PID).api_id == "p.hex"
+
+
+def test_subscription_check_and_name_lookup_by_id(rec):
+    asc.is_subscription_playlist(PID.lower())
+    assert f'subscription playlist whose persistent ID is "{PID}"' in rec.calls[0]
+    rec.text = "Replay 2018"
+    assert asc.playlist_name_by_id(PID) == "Replay 2018"
+    assert asc.playlist_name_by_id("Replay 2018") is None
+
+
+def test_moving_an_apple_music_playlist_by_id_uses_the_api_with_its_name(monkeypatch):
+    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+    monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
+    monkeypatch.setattr(server.asc, "is_subscription_playlist", lambda n: n == PID)
+    monkeypatch.setattr(server.asc, "playlist_name_by_id", lambda pid: "Replay 2018")
+    monkeypatch.setattr(
+        server, "_playlist_move_to_root", lambda *a: pytest.fail("recreated the playlist")
+    )
+    calls = []
+    monkeypatch.setattr(
+        server, "_playlist_move_api", lambda *a, **k: calls.append((a, k)) or "Moved"
+    )
+    server.playlist(action="move", playlist=PID, allow_duplicates=True)
+    assert calls == [(("Replay 2018", "root"), {"apple_music": True})]
 
 
 def test_server_same_name_refusal_lists_ids(monkeypatch):
@@ -136,6 +188,32 @@ def test_copy_to_a_new_name_has_no_warning(copy_env):
     assert "already named" not in server._playlist_copy("Road", "Mix")
 
 
+def test_api_copy_to_a_name_in_use_warns_too(monkeypatch):
+    import responses
+
+    monkeypatch.setattr(
+        server,
+        "_resolve_playlist",
+        lambda s: server.ResolvedPlaylist(raw_input=s, api_id="p.src", applescript_name=s),
+    )
+    monkeypatch.setattr(server, "get_headers", lambda: {})
+    monkeypatch.setattr(server.amp_api, "list_playlists", lambda: [{"name": "Mix"}])
+    monkeypatch.setattr(server.audit_log, "log_action", lambda *a, **k: None)
+    with responses.RequestsMock() as rs:
+        rs.get(server.BASE_URL + "/me/library/playlists/p.src/tracks", json={"data": []})
+        rs.post(server.BASE_URL + "/me/library/playlists", json={"data": [{"id": "p.new"}]})
+        out = server._playlist_copy("Road", "Mix")
+    assert out.endswith(
+        "Another playlist is already named 'Mix'; use the ID p.new to pick this one."
+    )
+
+
+def test_copy_failure_still_warns_about_the_name(copy_env):
+    copy_env.setattr(server.asc, "get_playlist_names", lambda: (True, ["Mix"]))
+    copy_env.setattr(server.asc, "copy_playlist_tracks", lambda s, d: (False, "boom"))
+    assert "use the ID 9999999999999999" in server._playlist_copy("Road", "Mix")
+
+
 # --- Copy script minors -----------------------------------------------------
 
 
@@ -143,6 +221,12 @@ def test_copy_reads_range_ids_as_a_list(rec):
     rec.text = "1,1"
     asc.copy_playlist_tracks(PID, "9999999999999999")
     assert "persistent ID of tracks pos thru endPos of targetPlaylist) as list" in rec.calls[0]
+
+
+def test_copy_treats_a_repeated_track_as_an_unknown_stop(rec):
+    rec.text = "1,1"
+    asc.copy_playlist_tracks(PID, "9999999999999999")
+    assert "if hits > 1 then set stopAt to 0" in rec.calls[0]
 
 
 def test_copy_never_recopies_when_it_cant_tell_where_it_stopped(rec):
@@ -162,14 +246,23 @@ def test_web_add_message_does_not_claim_a_library_add():
 
     src = inspect.getsource(server)
     assert "added to library + playlist" not in src
+    assert "(in your library and the playlist, via the Apple Music web API)" in src
+    assert "(in your library and the playlist, via the Apple Music API)" in src
 
 
-def test_chrome_hint_works_for_uvx_users():
-    from applemusic_mcp import browser, cli
+def test_chrome_hints_give_a_uvx_command_that_runs():
     import inspect
+
+    from applemusic_mcp import browser, cli
 
     for mod in (browser, cli, server):
         src = inspect.getsource(mod)
-        assert src.count("uvx --with 'applemusic-mcp[browser]'") >= src.count(
-            "pip install 'applemusic-mcp[browser]'"
-        )
+        assert "uvx --with 'applemusic-mcp[browser]' applemusic-mcp" in src
+        # Every uvx form runs a subcommand: serve or login.
+        for line in src.splitlines():
+            if "uvx --with 'applemusic-mcp[browser]' applemusic-mcp" in line:
+                tail = line.split("applemusic-mcp[browser]' applemusic-mcp", 1)[1]
+                assert tail.lstrip(' `"').startswith(("serve", "login")) or tail.strip() in (
+                    '")',
+                    '")',
+                ), line

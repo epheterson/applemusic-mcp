@@ -124,6 +124,7 @@ class ResolvedPlaylist:
     api_id: str | None = None  # API playlist ID (p.XXX) for REST calls
     applescript_name: str | None = None  # Playlist name for AppleScript operations
     persistent_id: str | None = None  # Hex ID from AppleScript (e.g., 583528883966122E)
+    name: str | None = None  # The playlist's real name when picked by persistent ID
     raw_input: str = ""  # Original input from user
     error: str | None = None  # Error message if resolution failed
     fuzzy_match: FuzzyMatchResult | None = None  # Fuzzy match details if applicable
@@ -2112,6 +2113,7 @@ def _resolve_playlist(playlist: str) -> ResolvedPlaylist:
 
     Auto-detects based on pattern:
     - Matches "p." + alphanumeric only → playlist ID (e.g., p.ABC123xyz)
+    - 16 hex digits naming a Music.app playlist (macOS) → its persistent ID
     - Otherwise → playlist name, tries to find API ID first for better performance
 
     Args:
@@ -2136,11 +2138,17 @@ def _resolve_playlist(playlist: str) -> ResolvedPlaylist:
             applescript_name=None,  # Not available without lookup
         )
 
-    # A Music.app persistent ID (from playlist list) names exactly one playlist;
-    # the Music.app finders take it directly, so there's nothing to look up.
+    # A Music.app persistent ID (from playlist list) names exactly one playlist.
+    # The Music.app scripts take the ID itself, so a repeated name can't send
+    # them to another playlist; the name is kept for messages and API lookups.
+    # A 16-hex string that isn't an ID is resolved as a name below.
     if APPLESCRIPT_AVAILABLE and _PERSISTENT_ID_RE.match(playlist):
-        pid = playlist.upper()
-        return ResolvedPlaylist(raw_input=playlist, persistent_id=pid, applescript_name=pid)
+        real_name = asc.playlist_name_by_id(playlist)
+        if real_name is not None:
+            pid = playlist.upper()
+            return ResolvedPlaylist(
+                raw_input=playlist, persistent_id=pid, applescript_name=pid, name=real_name
+            )
 
     # User provided a name - try to find API ID first (faster than AppleScript)
     api_id, fuzzy_match = _find_api_playlist_by_name(playlist)
@@ -3574,9 +3582,8 @@ def _playlist_tracks(
                         # Find matching playlist by name
                         for pl in playlists:
                             pl_name = pl.get("attributes", {}).get("name", "")
-                            if _loose_equals(pl_name, resolved.applescript_name) or _loose_contains(
-                                resolved.applescript_name, pl_name
-                            ):
+                            wanted = resolved.name or resolved.applescript_name
+                            if _loose_equals(pl_name, wanted) or _loose_contains(wanted, pl_name):
                                 api_playlist_id = pl.get("id")
                                 break
 
@@ -5095,7 +5102,7 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
             )
             return (
                 f"Error: created '{new_name}' (ID: {new_playlist_id}) but copying into it failed: "
-                f"{_format_applescript_error(str(result), 'copy tracks')}"
+                f"{_format_applescript_error(str(result), 'copy tracks')}{same_name}"
             )
         added, total, refused = result
         details = {
@@ -5157,6 +5164,9 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
                 break  # Last page
             offset += 100
 
+        name_taken = any(
+            _loose_equals(p.get("name", ""), new_name) for p in amp_api.list_playlists()
+        )
         # Create new playlist
         body = {"attributes": {"name": new_name}}
         response = requests.post(
@@ -5191,7 +5201,15 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
             undo_info={"playlist_name": new_name, "playlist_id": new_id},
         )
         fuzzy_info = _format_fuzzy_match(resolved.fuzzy_match)
-        return f"Created '{new_name}' (ID: {new_id}) with {len(all_tracks)} tracks{fuzzy_info}"
+        same_name = (
+            f". Another playlist is already named '{new_name}'; use the ID {new_id} to pick this one."
+            if name_taken
+            else ""
+        )
+        return (
+            f"Created '{new_name}' (ID: {new_id}) with {len(all_tracks)} tracks"
+            f"{fuzzy_info}{same_name}"
+        )
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -5431,6 +5449,8 @@ def playlist(
         if err := _macos_only("move"):
             return err
         if asc.is_subscription_playlist(playlist):
+            # Picked by ID: the API move finds it by its exact name.
+            playlist = asc.playlist_name_by_id(playlist) or playlist
             # Music.app scripting can't move Apple Music playlists such as
             # Replay (subscription playlists), and recreating one would lose
             # it; the web API moves them. Exact name only, so a partial name
@@ -9273,7 +9293,7 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
                 return (
                     "✓ Signed in via Safari — no Chrome needed. Playback uses Music.app; "
                     "for the cross-platform Chrome web player, "
-                    "`uvx --with 'applemusic-mcp[browser]' applemusic-mcp` (or `pip install 'applemusic-mcp[browser]'`)."
+                    "`uvx --with 'applemusic-mcp[browser]' applemusic-mcp serve` in your MCP client's command (or `pip install 'applemusic-mcp[browser]'`)."
                 )
             from . import browser
 
@@ -9283,7 +9303,7 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
                     'Advanced → "Show features for web developers", then Develop → "Allow '
                     'JavaScript from Apple Events", sign into Apple Music at music.apple.com '
                     "in Safari, and ask me to sign in again. Or install the Chrome web "
-                    "player: `uvx --with 'applemusic-mcp[browser]' applemusic-mcp` (or `pip install 'applemusic-mcp[browser]'`), then ask again."
+                    "player: `uvx --with 'applemusic-mcp[browser]' applemusic-mcp serve` in your MCP client's command (or `pip install 'applemusic-mcp[browser]'`), then ask again."
                 )
             # Chrome/Playwright is installed — fall through to the Chrome flow.
 
