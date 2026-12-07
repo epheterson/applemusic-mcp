@@ -111,6 +111,24 @@ def _name_contains_clause(track_name: str) -> str:
     return "(" + " and ".join(clauses) + ")"
 
 
+# Music.app persistent IDs: 16 hex digits, as `playlist(action="list")` shows them.
+_PERSISTENT_ID_RE = re.compile(r"^[0-9A-Fa-f]{16}$")
+
+
+def _playlist_by_id_applescript(safe_name: str) -> Optional[str]:
+    """When the input is a persistent ID, the script that finds exactly that
+    playlist (any kind); None for a name. An ID always means one playlist, so
+    it needs no name matching and can't be ambiguous."""
+    if not _PERSISTENT_ID_RE.match(safe_name):
+        return None
+    return f"""
+        try
+            set targetPlaylist to first playlist whose persistent ID is "{safe_name.upper()}"
+        on error
+            return "ERROR:Playlist not found"
+        end try"""
+
+
 def _find_playlist_applescript(safe_name: str) -> str:
     """Generate AppleScript code to find a playlist by name.
 
@@ -124,6 +142,8 @@ def _find_playlist_applescript(safe_name: str) -> str:
     Returns:
         AppleScript code snippet that sets targetPlaylist variable
     """
+    if by_id := _playlist_by_id_applescript(safe_name):
+        return by_id
     return f"""
         try
             -- Try exact match on user playlists
@@ -1416,7 +1436,8 @@ def copy_playlist_tracks(source_id: str, dest_id: str) -> tuple[bool, Any]:
                     set landed to countNow - countBefore
                     if landed > 0 then
                         set lastID to persistent ID of track countNow of destPlaylist
-                        set rangeIDs to persistent ID of tracks pos thru endPos of targetPlaylist
+                        -- `as list`: a one-track range gives a bare string otherwise
+                        set rangeIDs to (persistent ID of tracks pos thru endPos of targetPlaylist) as list
                         set stopAt to 0
                         -- At least `landed` source tracks were processed, so start
                         -- there; that also skips an earlier copy of the same track.
@@ -1426,15 +1447,24 @@ def copy_playlist_tracks(source_id: str, dest_id: str) -> tuple[bool, Any]:
                                 exit repeat
                             end if
                         end repeat
-                        if stopAt is 0 then set stopAt to landed
-                        set pos to pos + stopAt
+                        if stopAt is 0 then
+                            -- Can't tell where it stopped: guessing could copy
+                            -- tracks twice, so skip the rest of the range and
+                            -- name it instead.
+                            set skipped to skipped & linefeed & "tracks " & pos & "-" & endPos
+                            set pos to endPos + 1
+                        else
+                            set pos to pos + stopAt
+                        end if
                     end if
-                    try
-                        set skipped to skipped & linefeed & (name of track pos of targetPlaylist)
-                    on error
-                        set skipped to skipped & linefeed & "track " & pos
-                    end try
-                    set pos to pos + 1
+                    if pos is less than or equal to endPos then
+                        try
+                            set skipped to skipped & linefeed & (name of track pos of targetPlaylist)
+                        on error
+                            set skipped to skipped & linefeed & "track " & pos
+                        end try
+                        set pos to pos + 1
+                    end if
                 end try
             end repeat
         end if
@@ -1830,6 +1860,8 @@ def _unambiguous_playlist_applescript(safe_name: str) -> str:
     required. The API rail already behaves this way and lists the candidates
     when it refuses -- this is that contract on the native rail.
     """
+    if by_id := _playlist_by_id_applescript(safe_name):
+        return by_id
     return f"""
         -- Exact beats partial, and that has to hold ACROSS kinds: folders are
         -- not returned by `every user playlist`, so checking them only after
@@ -1839,7 +1871,16 @@ def _unambiguous_playlist_applescript(safe_name: str) -> str:
         set folderMatches to (every folder playlist whose name is "{safe_name}")
         set exactTotal to (count of exactMatches) + (count of folderMatches)
         if exactTotal > 1 then
-            return "ERROR:AMBIGUOUS_EXACT:" & exactTotal & ":" & "{safe_name}"
+            -- Each one's ID, song count and folder, so the caller can pick by ID.
+            set candidates to ""
+            repeat with p in (exactMatches & folderMatches)
+                set pFolder to ""
+                try
+                    set pFolder to name of parent of p
+                end try
+                set candidates to candidates & (persistent ID of p) & "~" & (count of tracks of p) & "~" & pFolder & ";"
+            end repeat
+            return "ERROR:AMBIGUOUS_EXACT:" & exactTotal & ":" & candidates
         else if (count of exactMatches) is 1 then
             set targetPlaylist to item 1 of exactMatches
         else if (count of folderMatches) is 1 then
@@ -1872,13 +1913,18 @@ def _ambiguous_message(output: str, name: str, verb: str) -> Optional[str]:
     """Turn the script's AMBIGUOUS marker into an actionable refusal."""
     if output.startswith("ERROR:AMBIGUOUS_EXACT:"):
         _, _, rest = output.partition("ERROR:AMBIGUOUS_EXACT:")
-        count, _, _ = rest.partition(":")
+        count, _, rows = rest.partition(":")
         # Music.app allows duplicate names, so "pass the exact name" is advice
-        # the user has already followed and cannot act on. Say so plainly
-        # rather than sending them in a circle.
+        # the user has already followed. The ID tells them apart.
+        picks = []
+        for row in filter(None, rows.split(";")):
+            pid, _, more = row.partition("~")
+            songs, _, folder = more.partition("~")
+            where = f"in folder {folder!r}" if folder else "top level"
+            picks.append(f"{pid} ({songs} songs, {where})")
         return (
-            f"{count} playlists are named exactly {name!r} — refusing to {verb} any of them, "
-            "because there is no way to tell them apart by name. Rename one in Music.app first."
+            f"{count} playlists are named exactly {name!r}; refusing to {verb} any of them. "
+            f"Pass one's ID instead: {', '.join(picks)}."
         )
     if not output.startswith("ERROR:AMBIGUOUS_PL:"):
         return None

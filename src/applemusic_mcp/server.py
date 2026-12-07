@@ -1799,7 +1799,7 @@ def _playlist_add_api(
     # knows if "Rock" landed in "Rock & Roll Classics".
     dest = f"'{fuzzy.matched_name}'" if fuzzy and fuzzy.matched_name else f"'{playlist}'"
     out = f"Added {len(landed)} track(s) to {dest}:\n" + "\n".join(
-        f"  + {n} (added to library + playlist via the Apple Music web API)" for n in landed
+        f"  + {n} (in your library and the playlist, via the Apple Music web API)" for n in landed
     )
     if dropped:
         out += (
@@ -2082,6 +2082,26 @@ def _find_api_playlist_by_name(name: str) -> tuple[str | None, FuzzyMatchResult 
     return None, None
 
 
+# A Music.app persistent ID, as playlist(action="list") shows it.
+_PERSISTENT_ID_RE = re.compile(r"^[0-9A-Fa-f]{16}$")
+
+
+def _same_name_error(name: str, count: int) -> str:
+    """Several Music.app playlists share ``name``: list each one's ID to pick by."""
+    ok, rows = asc.get_playlists()
+    same = [r for r in rows if r.get("name", "").lower() == name.lower()] if ok else []
+    if not same:
+        return (
+            f"Error: {count} playlists in Music.app are named {name!r}. "
+            "Pass one's ID from playlist(action='list', filter=...) instead."
+        )
+    picks = ", ".join(f"{r['id']} ({r.get('track_count', 0)} songs)" for r in same)
+    return (
+        f"Error: {len(same)} playlists in Music.app are named {name!r}. "
+        f"Pass one's ID instead: {picks}."
+    )
+
+
 def _resolve_playlist(playlist: str) -> ResolvedPlaylist:
     """Resolve a playlist parameter to all available identifiers.
 
@@ -2116,6 +2136,12 @@ def _resolve_playlist(playlist: str) -> ResolvedPlaylist:
             applescript_name=None,  # Not available without lookup
         )
 
+    # A Music.app persistent ID (from playlist list) names exactly one playlist;
+    # the Music.app finders take it directly, so there's nothing to look up.
+    if APPLESCRIPT_AVAILABLE and _PERSISTENT_ID_RE.match(playlist):
+        pid = playlist.upper()
+        return ResolvedPlaylist(raw_input=playlist, persistent_id=pid, applescript_name=pid)
+
     # User provided a name - try to find API ID first (faster than AppleScript)
     api_id, fuzzy_match = _find_api_playlist_by_name(playlist)
 
@@ -2128,13 +2154,7 @@ def _resolve_playlist(playlist: str) -> ResolvedPlaylist:
             wanted = playlist.lower()
             exact = [n for n in names if n.lower() == wanted]
             if len(exact) > 1:
-                return ResolvedPlaylist(
-                    raw_input=playlist,
-                    error=(
-                        f"Error: {len(exact)} playlists in Music.app are named {playlist!r}. "
-                        "Rename one so it's clear which to use."
-                    ),
-                )
+                return ResolvedPlaylist(raw_input=playlist, error=_same_name_error(playlist, len(exact)))
             if exact:
                 return ResolvedPlaylist(raw_input=playlist, api_id=None, applescript_name=exact[0])
 
@@ -3113,7 +3133,7 @@ def _auto_search_and_add_to_playlist(
                 return (
                     True,
                     f"{found_name} - {found_artist} "
-                    "(added to library + playlist via the Apple Music API)",
+                    "(in your library and the playlist, via the Apple Music API)",
                     steps,
                 )
             return (
@@ -5043,9 +5063,17 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
         if not success:
             return f"Error: {_format_applescript_error(str(source_id), 'read source playlist')}"
 
+        ok, names = asc.get_playlist_names()
+        name_taken = ok and any(n.lower() == new_name.lower() for n in names)
         success, new_playlist_id = asc.create_playlist(new_name, "")
         if not success:
             return f"Error creating playlist: {_format_applescript_error(str(new_playlist_id), 'create destination playlist')}"
+        same_name = (
+            f". Another playlist is already named '{new_name}'; use the ID "
+            f"{new_playlist_id} to pick this one."
+            if name_taken
+            else ""
+        )
 
         # Copy the source's own tracks into the new playlist, found by its
         # persistent ID. Looking each track up by name took ~0.4s a track and
@@ -5096,10 +5124,11 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
                 failed_note = f", including {failed_list}" if partial else f": {failed_list}"
             return (
                 f"Created '{new_name}' (ID: {new_playlist_id}) with {added}/{total} tracks. "
-                f"Music.app couldn't copy {total - added}{failed_note}{fuzzy_info}"
+                f"Music.app couldn't copy {total - added}{failed_note}{fuzzy_info}{same_name}"
             )
         return (
-            f"Created '{new_name}' (ID: {new_playlist_id}) with {added} tracks (macOS){fuzzy_info}"
+            f"Created '{new_name}' (ID: {new_playlist_id}) with {added} tracks "
+            f"(macOS){fuzzy_info}{same_name}"
         )
 
     # === API mode (by ID) ===
@@ -5281,7 +5310,7 @@ def playlist(
     auto_add: Optional[bool] = None,
     replace: str = "",
 ) -> str:
-    """Playlist and folder operations. Actions: list, folders (macOS — show the folder tree; folders are NOT in `list`), tracks, search, create, add, copy, move, path (macOS), remove, delete, rename. (move/remove/delete/rename work on every OS — via Music.app on macOS, via the web API on Windows/Linux. Only folders/path are macOS-only.) To find a playlist by name, use action='list' with filter='alice' (loose name match) rather than action='search', which searches the TRACKS inside a given playlist and needs a playlist param. action='tracks' returns one page: limit (default 500; 0 = every track) caps the tracks returned, offset pages through longer playlists, and the text header shows 'start-end of total' with a note when more remain; filter (loose match on track name or artist) is applied across the whole playlist, then paged. Folders support slash-separated paths (e.g. 'Summer/Chill/Deep'). Apple Music playlists in the library, such as 'Replay 2025', work here like any playlist; for the Replay stats or to add the Replay playlists, use library(action='replay'). For action='add', `track` accepts a song NAME, a catalog song id (a numeric id like '1440857781' — pins the EXACT edition, avoiding name/album version mismatches), or a library id; set auto_add=True to find tracks not already in the user's library — this is required to add catalog songs the user doesn't own. Note: adding a not-yet-owned catalog track to a Music.app-made playlist is two-step — it's added to the library over the API, then attached locally once iCloud syncs it down (usually seconds). If the sync is slow it may return "added to your library — re-run to attach"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes to the foreground as a last-resort sync nudge — expected, not a glitch. To SWAP one track for another, use action='add' with `replace`=<the old track to remove>: it adds the new track, confirms it actually persisted, and only THEN removes the old one — so if the add silently reverts (a Music.app bug), the old track is kept rather than lost."""
+    """Playlist and folder operations. Actions: list, folders (macOS — show the folder tree; folders are NOT in `list`), tracks, search, create, add, copy, move, path (macOS), remove, delete, rename. (move/remove/delete/rename work on every OS — via Music.app on macOS, via the web API on Windows/Linux. Only folders/path are macOS-only.) On macOS any playlist input also takes the playlist's ID from action='list' (16 hex characters), which picks exactly that one when names repeat. To find a playlist by name, use action='list' with filter='alice' (loose name match) rather than action='search', which searches the TRACKS inside a given playlist and needs a playlist param. action='tracks' returns one page: limit (default 500; 0 = every track) caps the tracks returned, offset pages through longer playlists, and the text header shows 'start-end of total' with a note when more remain; filter (loose match on track name or artist) is applied across the whole playlist, then paged. Folders support slash-separated paths (e.g. 'Summer/Chill/Deep'). Apple Music playlists in the library, such as 'Replay 2025', work here like any playlist; for the Replay stats or to add the Replay playlists, use library(action='replay'). For action='add', `track` accepts a song NAME, a catalog song id (a numeric id like '1440857781' — pins the EXACT edition, avoiding name/album version mismatches), or a library id; set auto_add=True to find tracks not already in the user's library — this is required to add catalog songs the user doesn't own. Note: adding a not-yet-owned catalog track to a Music.app-made playlist is two-step — it's added to the library over the API, then attached locally once iCloud syncs it down (usually seconds). If the sync is slow it may return "added to your library — re-run to attach"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes to the foreground as a last-resort sync nudge — expected, not a glitch. To SWAP one track for another, use action='add' with `replace`=<the old track to remove>: it adds the new track, confirms it actually persisted, and only THEN removes the old one — so if the add silently reverts (a Music.app bug), the old track is kept rather than lost."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "list":
@@ -9244,7 +9273,7 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
                 return (
                     "✓ Signed in via Safari — no Chrome needed. Playback uses Music.app; "
                     "for the cross-platform Chrome web player, "
-                    "`pip install 'applemusic-mcp[browser]'`."
+                    "`uvx --with 'applemusic-mcp[browser]' applemusic-mcp` (or `pip install 'applemusic-mcp[browser]'`)."
                 )
             from . import browser
 
@@ -9254,7 +9283,7 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
                     'Advanced → "Show features for web developers", then Develop → "Allow '
                     'JavaScript from Apple Events", sign into Apple Music at music.apple.com '
                     "in Safari, and ask me to sign in again. Or install the Chrome web "
-                    "player: `pip install 'applemusic-mcp[browser]'`, then ask again."
+                    "player: `uvx --with 'applemusic-mcp[browser]' applemusic-mcp` (or `pip install 'applemusic-mcp[browser]'`), then ask again."
                 )
             # Chrome/Playwright is installed — fall through to the Chrome flow.
 

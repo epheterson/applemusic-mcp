@@ -171,7 +171,8 @@ class _BrowserEngine:
             if _sys.platform == "darwin":
                 msg = (
                     "The Chrome web player needs Playwright, which macOS doesn't install "
-                    "by default. Install it with:  pip install 'applemusic-mcp[browser]'  "
+                    "by default. Add it with:  uvx --with 'applemusic-mcp[browser]' applemusic-mcp  "
+                    "(or  pip install 'applemusic-mcp[browser]')  "
                     "— or skip Chrome entirely: sign in with `applemusic-mcp login --safari` "
                     "and use Safari/Music.app for playback."
                 )

@@ -60,7 +60,8 @@ def _login_chrome(is_mac: bool = False):
         print(
             "Chrome sign-in needs Playwright, which macOS doesn't install by default.\n"
             "  • Zero-install instead:  applemusic-mcp login --safari\n"
-            "  • Or add Chrome support:  pip install 'applemusic-mcp[browser]'  then re-run"
+            "  • Or with Chrome support:  uvx --with 'applemusic-mcp[browser]' applemusic-mcp login --chrome\n"
+            "    (pip users: pip install 'applemusic-mcp[browser]', then re-run)"
         )
         return 1
 
@@ -109,7 +110,8 @@ def _login_safari():
         save_user_token(res)
         print("Signed in via Safari — no Chrome needed (the developer token is fetched")
         print("automatically). Playback uses Music.app on macOS. For the cross-platform")
-        print("web player, install `pip install 'applemusic-mcp[browser]'` and set mode=web.")
+        print("web player, run with `uvx --with 'applemusic-mcp[browser]' applemusic-mcp`")
+        print("(or `pip install 'applemusic-mcp[browser]'`) and set mode=web.")
         return 0
 
     print(res)  # the specific reason (setting off / not signed in)
@@ -123,8 +125,8 @@ def _login_safari():
     print("     token — from your own signed-in Safari. It reads nothing else, and you")
     print("     can turn it back off afterward.)")
     print("  2) No browser at all — Apple Developer token:  applemusic-mcp login --dev")
-    print("  3) Use Chrome —  pip install 'applemusic-mcp[browser]'  then")
-    print("     applemusic-mcp login --chrome")
+    print("  3) Use Chrome —  uvx --with 'applemusic-mcp[browser]' applemusic-mcp login --chrome")
+    print("     (pip users: pip install 'applemusic-mcp[browser]', then applemusic-mcp login --chrome)")
     return 1
 
 
