@@ -1038,10 +1038,8 @@ def _has_developer_token() -> bool:
 
     Returns False on any exception from get_developer_token() — that
     includes missing/expired tokens AND environmental failures (config dir
-    permissions, malformed JSON, etc). Callers that have a tokenless
-    fallback (e.g. AppleScript) use this for feature detection so the raw
-    exception doesn't leak to users where the operation could have
-    succeeded without API access.
+    permissions, malformed JSON, etc). Only a generated token counts; a
+    harvested web-player token does not.
 
     Set APPLEMUSIC_FORCE_TOKENLESS=1 to force the tokenless path for
     testing UI automation flows without touching your credentials.
@@ -5678,7 +5676,7 @@ def _library_search(
             # when it ran fine and simply matched nothing.
             if types == "genre":
                 return f"No tracks found in library with genre matching " f"'{query}'."
-            if not _can_use_library_api():
+            if not (capabilities.current().network and _can_use_library_api()):
                 return (
                     f"No {types} found in library. "
                     f"To search the Apple Music catalog instead, use "

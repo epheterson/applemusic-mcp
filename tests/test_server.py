@@ -9,7 +9,7 @@ import sys
 import re
 import responses
 
-from applemusic_mcp import auth as auth_mod, server
+from applemusic_mcp import server
 
 
 def _empty_amp_playlist_reads():
@@ -2853,8 +2853,8 @@ class TestAlbumDisambiguation:
 
         monkeypatch.setattr(server, "_resolve_album", tracking_resolve)
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-        # Album-add path requires a developer token; mock so the test
-        # reaches _resolve_album on systems without a real token (CI).
+        # Album-add path requires the API sign-in; mock so the test
+        # reaches _resolve_album on systems without real tokens (CI).
         monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
 
         mock_asc = MagicMock()
@@ -4654,11 +4654,8 @@ class TestPlaylistAddIdsRequireToken:
 
     @responses.activate
     def test_id_adds_with_only_the_web_sign_in(self, mock_config_dir, monkeypatch):
-        """Issue #88: no generated `--dev` token, only the harvested web-player
-        token and a media-user-token from `applemusic-mcp login`."""
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server.time, "sleep", lambda _: None)
-        monkeypatch.setattr(auth_mod, "resolve_web_token", lambda: "WEB_TOKEN")
         monkeypatch.setattr(server, "get_user_token", lambda: "USER_TOKEN")
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
 
@@ -4687,7 +4684,7 @@ class TestPlaylistAddIdsRequireToken:
 
         assert "Track IDs require" not in result
         assert "Song - Artist" in result
-        assert responses.calls[0].request.headers["Authorization"] == "Bearer WEB_TOKEN"
+        assert responses.calls[0].request.headers["Authorization"] == "Bearer TEST_WEB_TOKEN"
 
 
 class TestPlaylistCopyNoTokenLeakOnAsFailure:
@@ -4920,6 +4917,20 @@ class TestLibrarySearchEmptyDoesNotLeakToken:
 
         result = server._library_search("anything")
         assert "catalog(action='search'" in result
+
+    def test_music_level_empty_as_stays_local_when_signed_in(self, monkeypatch):
+        from applemusic_mcp import applescript as real_asc
+
+        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        mock_asc = MagicMock()
+        mock_asc.search_library_page.return_value = (True, [], 0, "")
+        mock_asc.classify_error = real_asc.classify_error
+        monkeypatch.setattr(server, "asc", mock_asc)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
+
+        result = server._library_search("anything")
+        assert "No songs found in library" in result
 
 
 class TestApplyPagination:
