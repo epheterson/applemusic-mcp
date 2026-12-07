@@ -369,12 +369,24 @@ def test_is_subscription_playlist(monkeypatch):
     assert asc.is_subscription_playlist("Replay 2018") is False
 
 
-@pytest.mark.parametrize("reader", ["_get_playlists_bulk", "_get_playlists_slow"])
-def test_playlist_list_includes_apple_music_playlists(monkeypatch, reader):
+def test_bulk_list_reads_apple_music_playlists_without_hiding_errors(monkeypatch):
     seq = Seq([(True, "")])
     setrun(monkeypatch, seq)
-    getattr(asc, reader)()
-    assert "every subscription playlist" in seq.calls[0]
+    asc._get_playlists_bulk()
+    assert "properties of every subscription playlist" in seq.calls[0]
+    # A failed read must fail the bulk script (so the slow path runs), not
+    # quietly drop every Apple Music playlist.
+    assert "set subProps to {}" not in seq.calls[0]
+
+
+def test_slow_list_reads_apple_music_playlists_one_property_at_a_time(monkeypatch):
+    seq = Seq([(True, "")])
+    setrun(monkeypatch, seq)
+    asc._get_playlists_slow()
+    script = seq.calls[0]
+    assert "repeat with p in subscription playlists" in script
+    sub = script[script.index("repeat with p in subscription playlists") :]
+    assert sub.count("try") >= 4  # name, persistent ID, count, time each guarded
 
 
 def test_get_playlists_parses_apple_music_rows(monkeypatch):
@@ -2495,6 +2507,7 @@ def test_move_to_folder_refuses_an_ambiguous_match(monkeypatch):
 
 
 def test_music_running_asks_pgrep_not_system_events(monkeypatch):
+    monkeypatch.setattr(asc.os, "getuid", lambda: 501, raising=False)
     calls = []
 
     def run(cmd, **k):
@@ -2503,10 +2516,11 @@ def test_music_running_asks_pgrep_not_system_events(monkeypatch):
 
     monkeypatch.setattr(asc.subprocess, "run", run)
     assert asc._music_running() is True
-    assert calls == [["pgrep", "-x", "-U", str(asc.os.getuid()), "Music"]]
+    assert calls == [["pgrep", "-x", "-U", "501", "Music"]]
 
 
 def test_music_running_false_and_errors(monkeypatch):
+    monkeypatch.setattr(asc.os, "getuid", lambda: 501, raising=False)
     monkeypatch.setattr(
         asc.subprocess, "run", lambda cmd, **k: types.SimpleNamespace(returncode=1, stdout="")
     )

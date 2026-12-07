@@ -1075,7 +1075,7 @@ class TestPlaylistMoveSubscription:
 
     def test_apple_music_playlist_moves_over_the_api(self, native):
         out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
-        native.api.assert_called_once_with("Replay 2018", "Replay")
+        native.api.assert_called_once_with("Replay 2018", "Replay", exact=True)
         assert native.moved == []
         assert out.startswith("Moved 'Replay 2018' into folder 'Replay'")
 
@@ -1084,19 +1084,38 @@ class TestPlaylistMoveSubscription:
         native.api.assert_not_called()
         assert native.moved == ["Replay 2018 (copy)"]
 
-    def test_nested_folder_path_stays_native(self, native):
-        server.playlist(action="move", playlist="Replay 2018", folder="Music/Replay")
+    def test_nested_folder_says_apple_music_playlists_need_a_top_level_folder(self, native):
+        out = server.playlist(action="move", playlist="Replay 2018", folder="Music/Replay")
         native.api.assert_not_called()
+        assert native.moved == []
+        assert out == (
+            "Error: 'Replay 2018' is an Apple Music playlist; it can only move into a "
+            "top-level folder, not 'Music/Replay'."
+        )
 
     def test_without_sign_in_stays_native(self, native, monkeypatch):
         monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
         server.playlist(action="move", playlist="Replay 2018", folder="Replay")
         native.api.assert_not_called()
+        assert native.moved == ["Replay 2018"]
 
     def test_music_level_stays_native(self, native, monkeypatch):
         monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
         server.playlist(action="move", playlist="Replay 2018", folder="Replay")
         native.api.assert_not_called()
+        assert native.moved == ["Replay 2018"]
+
+    def test_api_move_of_an_apple_music_playlist_is_exact_name_only(self, monkeypatch):
+        monkeypatch.setattr(
+            server.amp_api,
+            "resolve_playlist",
+            lambda name, **k: {"id": "p.1", "name": "Replay 2018 (copy)"},
+        )
+        monkeypatch.setattr(
+            server.amp_api, "move_playlist_to_folder", lambda *a: pytest.fail("moved")
+        )
+        out = server._playlist_move_api("Replay 2018", "Replay", exact=True)
+        assert "not found" in out
 
 
 # ---------------------------------------------------------------------------

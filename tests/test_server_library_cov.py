@@ -1286,10 +1286,11 @@ class TestLibraryReplayRecap:
         self, replay_api, monkeypatch
     ):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-        monkeypatch.setattr(server.asc, "_music_running", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         monkeypatch.setattr(
-            server.asc, "get_playlist_names_starting_with", lambda prefix: (True, ["Replay 2019"])
+            server.amp_api,
+            "list_playlists",
+            lambda: [{"name": "Replay 2019", "globalId": "pl.rp-2019"}],
         )
         replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018, 2019))
         assert server.library(action="replay", year="list") == (
@@ -1549,14 +1550,139 @@ class TestReplayReviewFixes:
         assert out.startswith("Error reading Apple Music Replay: could not harvest")
 
 
+class TestReplayBotFixes:
+    def test_unexpected_json_shape_is_an_error_not_a_crash(self, replay_api):
+        replay_api.get(AMP + "/me/music-summaries/search", json=["unexpected"])
+        out = server.library(action="replay")
+        assert (
+            out
+            == "Error reading Apple Music Replay: Apple Music returned an unexpected Replay response"
+        )
+
+    def test_unexpected_views_shape_is_an_error_not_a_crash(self, replay_api):
+        replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
+        bad = _summary({})
+        bad["data"][0]["views"] = ["not", "a", "dict"]
+        replay_api.get(AMP + "/me/music-summaries/year-2018", json=bad)
+        assert server.library(action="replay").startswith("Error reading Apple Music Replay")
+
+    def test_a_missing_continuation_page_is_an_error_not_a_short_list(self, replay_api):
+        replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
+        nxt = "/v1/me/music-summaries/year-2018/view/top-songs?offset=1"
+        replay_api.get(
+            AMP + "/me/music-summaries/year-2018",
+            json=_summary(
+                {"top-songs": {"data": [_replay_entry("songs", "1", "S1")], "next": nxt}}
+            ),
+        )
+        replay_api.get("https://amp-api.music.apple.com" + nxt, status=404, json={"errors": []})
+        out = server.library(action="replay")
+        assert (
+            out
+            == "Error reading Apple Music Replay: Apple Music lost a Replay page partway through"
+        )
+
+    def test_pagination_is_bounded(self, replay_api, monkeypatch):
+        monkeypatch.setattr(server.amp_api, "_REPLAY_MAX_PAGES", 3)
+        replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
+        first = "/v1/me/music-summaries/year-2018/view/top-songs?offset=0"
+        replay_api.get(
+            AMP + "/me/music-summaries/year-2018",
+            json=_summary({"top-songs": {"data": [], "next": first}}),
+        )
+        for i in range(5):
+            replay_api.get(
+                "https://amp-api.music.apple.com/v1/me/music-summaries/year-2018/view/top-songs"
+                f"?offset={i}",
+                json={
+                    "data": [],
+                    "next": f"/v1/me/music-summaries/year-2018/view/top-songs?offset={i + 1}",
+                },
+            )
+        out = server.library(action="replay")
+        assert out == "Error reading Apple Music Replay: Apple Music sent too many Replay pages"
+
+    def test_multi_type_csv_is_one_table_with_a_kind_column(self, replay_api):
+        replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
+        replay_api.get(
+            AMP + "/me/music-summaries/year-2018",
+            json=_summary(
+                {
+                    "top-songs": {"data": [_replay_entry("songs", "s1", "Song One", 5)]},
+                    "top-albums": {"data": [_replay_entry("albums", "a1", "Album One", 3, 9)]},
+                }
+            ),
+        )
+        out = server.library(action="replay", types="songs,albums", format="csv")
+        lines = out.strip().splitlines()
+        assert lines[0] == "kind,rank,name,artist,id,plays,minutes,replay"
+        assert lines[1].startswith("songs,1,Song One,")
+        assert lines[2] == "albums,1,Album One,Some Artist,a1,3,9,2018"
+        assert len(lines) == 3
+
+    def test_year_list_as_csv(self, replay_api, monkeypatch):
+        monkeypatch.setattr(
+            server.amp_api, "list_playlists", lambda: [{"name": "Mix", "globalId": "pl.u-1"}]
+        )
+        replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
+        lines = server.library(action="replay", year="list", format="csv").strip().splitlines()
+        assert lines[0] == "id,name,year,playlist_id,playlist_name,url,in_library"
+        assert lines[2].startswith("year-2018,2018,2018,pl.rp-2018,Replay 2018,https://")
+        assert lines[2].endswith(",False")
+
+    def test_in_library_is_by_replay_id_not_name(self, replay_api, monkeypatch):
+        monkeypatch.setattr(server, "get_headers", lambda: {})
+        monkeypatch.setattr(
+            server.amp_api,
+            "list_playlists",
+            lambda: [
+                {"name": "Replay 2018", "globalId": "pl.u-mine"},  # the user's own, same name
+                {"name": "Replay All Time", "globalId": "pl.rp-all"},
+            ],
+        )
+        replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
+        replay_api.post(server.BASE_URL + "/me/library", status=202)
+        rows = json.loads(server.library(action="replay", year="list", format="json"))
+        assert [(r["name"], r["in_library"]) for r in rows] == [("All Time", True), ("2018", False)]
+        out = server.library(action="replay", replay_action="add")
+        posts = [
+            c.request.params["ids[playlists]"]
+            for c in replay_api.calls
+            if c.request.method == "POST"
+        ]
+        assert posts == ["pl.rp-2018"]
+        assert out == "Added to your library: Replay 2018. Already there: Replay All Time."
+
+    def test_in_library_unknown_when_the_library_read_fails(self, replay_api, monkeypatch):
+        def boom():
+            raise RuntimeError("session expired")
+
+        monkeypatch.setattr(server.amp_api, "list_playlists", boom)
+        replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
+        rows = json.loads(server.library(action="replay", year="list", format="json"))
+        assert {r["in_library"] for r in rows} == {None}
+
+    def test_music_app_json_says_which_lists_need_the_sign_in(self, replay_local):
+        rows = json.loads(server.library(action="replay", types="all", limit=1, format="json"))
+        assert rows["needs_sign_in"] == ["albums", "artists"]
+        assert "needs_sign_in" not in json.loads(
+            server.library(action="replay", limit=1, format="json")
+        )
+
+    def test_music_app_limit_zero_reads_every_track(self, replay_local):
+        server.library(action="replay", limit=0)
+        assert replay_local.reads == [("Replay 2025", 0, server.asc.ALL_TRACKS)]
+
+
 class TestLibraryReplayAdd:
     @pytest.fixture
     def add_api(self, replay_api, monkeypatch):
         monkeypatch.setattr(server, "get_headers", lambda: {})
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-        monkeypatch.setattr(server.asc, "_music_running", lambda: True)
         monkeypatch.setattr(
-            server.asc, "get_playlist_names_starting_with", lambda prefix: (True, ["Replay 2025"])
+            server.amp_api,
+            "list_playlists",
+            lambda: [{"name": "Replay 2025", "globalId": "pl.rp-2025"}],
         )
         replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2024, 2025))
         replay_api.post(server.BASE_URL + "/me/library", status=202)
@@ -1587,10 +1713,10 @@ class TestLibraryReplayAdd:
         assert out.startswith("Error: no Replay for 2010")
         assert self._added(add_api) == []
 
-    def test_off_macos_adds_without_checking_music_app(self, add_api, monkeypatch):
+    def test_off_macos_skips_by_library_id_too(self, add_api, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         server.library(action="replay", replay_action="add")
-        assert self._added(add_api) == ["pl.rp-all,pl.rp-2025,pl.rp-2024"]
+        assert self._added(add_api) == ["pl.rp-all,pl.rp-2024"]
 
     def test_add_failure_is_reported(self, replay_api, monkeypatch):
         monkeypatch.setattr(server, "get_headers", lambda: {})
@@ -2407,7 +2533,6 @@ class TestLibraryRate:
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-        monkeypatch.setattr(server.asc, "_music_running", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         # Force exception inside the try block that fetches song name
         import requests as _req

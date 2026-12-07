@@ -701,13 +701,10 @@ def seek(position: float) -> tuple[bool, str]:
 
 # Apple Music playlists the user added (Replay and other subscription
 # playlists) are not in `every user playlist`. Same row format; never smart.
+# No try around the collection read: if it fails, the bulk script fails and
+# get_playlists falls back to the slow path, rather than dropping them all.
 _SUBSCRIPTION_ROWS = """
-        try
-            set subProps to properties of every subscription playlist
-        on error
-            set subProps to {}
-        end try
-        repeat with r in subProps
+        repeat with r in (properties of every subscription playlist)
             set pName to name of r
             try
                 set pCount to count of tracks of subscription playlist id (id of r)
@@ -717,6 +714,35 @@ _SUBSCRIPTION_ROWS = """
             if pName is not "" then
                 set pRow to pName & "|||" & (persistent ID of r) & "|||false"
                 set output to output & pRow & "|||" & pCount & "|||" & (time of r) & "\\n"
+            end if
+        end repeat"""
+
+# The slow path's version: every property guarded, so one playlist that can't
+# answer (-1728 mid-sync) costs only its own fields, as for user playlists.
+_SUBSCRIPTION_ROWS_SLOW = """
+        repeat with p in subscription playlists
+            try
+                set pName to name of p
+            on error
+                set pName to ""
+            end try
+            try
+                set pId to persistent ID of p
+            on error
+                set pId to ""
+            end try
+            try
+                set pCount to count of tracks of p
+            on error
+                set pCount to 0
+            end try
+            try
+                set pTime to time of p
+            on error
+                set pTime to "0:00"
+            end try
+            if pName is not "" then
+                set output to output & pName & "|||" & pId & "|||false|||" & pCount & "|||" & pTime & "\\n"
             end if
         end repeat"""
 
@@ -793,7 +819,7 @@ def _get_playlists_slow() -> tuple[bool, str]:
                 set output to output & pName & "|||" & pId & "|||" & pSmart & "|||" & pCount & "|||" & pTime & "\\n"
             end if
         end repeat
-{_SUBSCRIPTION_ROWS}
+{_SUBSCRIPTION_ROWS_SLOW}
         return output
     end tell
     """

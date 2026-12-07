@@ -31,6 +31,8 @@ def _no_real_macos_permission_reads(request, monkeypatch):
 
     if request.module.__name__.endswith("test_macperms"):
         return
+    if request.node.get_closest_marker("ui") or request.node.get_closest_marker("ui_live"):
+        return  # live gates read the real permissions
 
     monkeypatch.setattr(macperms, "automation", lambda bundle_id: macperms.ALLOWED)
     monkeypatch.setattr(macperms, "accessibility", lambda: True)

@@ -1534,8 +1534,13 @@ def _folder_delete_api(name: str) -> str:
     return f"Error: {msg}"
 
 
-def _playlist_move_api(playlist: str, folder: str) -> str:
-    pid = amp_api.resolve_playlist_id(playlist, api_created_only=False)
+def _playlist_move_api(playlist: str, folder: str, exact: bool = False) -> str:
+    """Move over the web API. ``exact`` refuses the resolver's substring match."""
+    if exact:
+        pl = amp_api.resolve_playlist(playlist, api_created_only=False)
+        pid = pl["id"] if pl and amp_api._loose_eq(pl["name"], playlist) else None
+    else:
+        pid = amp_api.resolve_playlist_id(playlist, api_created_only=False)
     if not pid:
         return _resolve_failure_msg(f"playlist {playlist!r} not found in your library")
     # Move to root when folder is empty/"root"; else into the folder (create it
@@ -5398,15 +5403,19 @@ def playlist(
                 "with the same tracks, but the playlist ID will change."
             )
         if (
-            "/" not in folder_target
-            and capabilities.current().network
+            capabilities.current().network
             and _can_use_library_api()
             and asc.is_subscription_playlist(playlist)
         ):
             # Music.app scripting can't move Apple Music playlists such as
             # Replay (subscription playlists); the web API can. Exact name
             # only, so a partial name never moves one of these by accident.
-            return _label_write(_playlist_move_api(playlist, folder_target), "web")
+            if "/" in folder_target:
+                return (
+                    f"Error: '{playlist}' is an Apple Music playlist; it can only move into "
+                    f"a top-level folder, not '{folder_target}'."
+                )
+            return _label_write(_playlist_move_api(playlist, folder_target, exact=True), "web")
         return _playlist_move(playlist, folder_target)
     elif action in ("folders", "tree"):
         # Explicit, discoverable folder view (macOS). Folders are otherwise invisible
@@ -6098,19 +6107,20 @@ def _library_replay_recap(
     return _replay_output(label, head, header, sections, totals, offset, format, export, full)
 
 
-def _replay_playlists_in_library() -> set[str] | None:
-    """Names of the Replay playlists in Music.app, or None when that can't be
-    told (no Music.app, Music not running, or the read failed)."""
-    # Only when Music is already open: asking would launch it just for a flag.
-    if not APPLESCRIPT_AVAILABLE or not asc._music_running():
+def _replay_ids_in_library() -> set[str] | None:
+    """Catalog ids (pl.rp-...) of the Replay playlists in the library, matched by
+    identity through the API, so a user playlist with the same name never
+    counts and Music.app is never opened. None when the library can't be read."""
+    try:
+        ids = {p.get("globalId") for p in amp_api.list_playlists() if p.get("globalId")}
+    except Exception:
         return None
-    ok, names = asc.get_playlist_names_starting_with("Replay ")
-    return set(names) if ok else None
+    return ids or None  # list_playlists returns [] when the read fails
 
 
 def _replay_list(periods: list[dict], format: str) -> str:
     """Every Replay period with its playlist and whether it's in the library."""
-    have = _replay_playlists_in_library()
+    have = _replay_ids_in_library()
     storefront = get_storefront()
     rows = []
     for p in periods:
@@ -6126,11 +6136,19 @@ def _replay_list(periods: list[dict], format: str) -> str:
                 "playlist_id": pid,
                 "playlist_name": name,
                 "url": url,
-                "in_library": None if have is None else name in have,
+                "in_library": None if have is None else pid in have,
             }
         )
     if format == "json":
         return json.dumps(rows)
+    if format == "csv":
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=list(rows[0]) if rows else ["id"])
+        writer.writeheader()
+        writer.writerows(rows)
+        return buf.getvalue()
+    if format == "none":
+        return ""
     lines = ["Apple Music Replay:"]
     for r in rows:
         line = f"{r['name']}: {r['playlist_name']}"
@@ -6140,7 +6158,7 @@ def _replay_list(periods: list[dict], format: str) -> str:
             line += " (in your library)"
         lines.append(line)
     add = "library(action='replay', replay_action='add', year=...)"
-    if have is None:
+    if not APPLESCRIPT_AVAILABLE:
         lines.append(f"Play one with playback(action='play', url=...), or add it with {add}.")
     else:
         # Playing by name in Music.app needs only the Music permission; a link
@@ -6187,9 +6205,9 @@ def _library_replay_add(year: str) -> str:
     targets = [p for p in targets if p.get("playlist_id")]
     if not targets:
         return "Error: Apple Music sent no Replay playlist to add."
-    have = _replay_playlists_in_library() or set()
-    already = [p["playlist_name"] for p in targets if p.get("playlist_name") in have]
-    new = [p for p in targets if p.get("playlist_name") not in have]
+    have = _replay_ids_in_library() or set()
+    already = [p.get("playlist_name") or p["name"] for p in targets if p["playlist_id"] in have]
+    new = [p for p in targets if p["playlist_id"] not in have]
     if not new:
         verb = "is" if len(already) == 1 else "are"
         return f"{', '.join(already)} {verb} already in your library."
@@ -6263,12 +6281,14 @@ def _library_replay_recap_music_app(
             f"Home page, or {_REPLAY_SIGN_IN} and library(action='replay', replay_action='add') adds it."
         )
     playlist = f"Replay {label}"
-    ok, tracks, total = asc.get_playlist_tracks_page(playlist, offset, limit or 1000)
+    ok, tracks, total = asc.get_playlist_tracks_page(playlist, offset, limit or asc.ALL_TRACKS)
     if not ok:
         return f"Error: {tracks}"
     rows = [{**t, "rank": rank, "replay": label} for rank, t in enumerate(tracks, start=offset + 1)]
     header = [f"Apple Music Replay {label}, from your {playlist} playlist in Music.app"]
     head = {"replay": label, "source": "Music.app", "playlist": playlist}
+    if len(kinds) > 1:
+        head["needs_sign_in"] = [k for k in kinds if k != "songs"]
     out = _replay_output(
         label, head, header, {"songs": rows}, {"songs": total}, offset, format, export, full
     )
@@ -6313,6 +6333,15 @@ def _replay_output(
             )
             payload[f"{kind}_total"] = totals[kind]
         body = json.dumps(payload, indent=2)
+    elif format == "csv" and len(sections) > 1:
+        # Several lists: one table with a kind column, not stacked tables.
+        buf = io.StringIO()
+        cols = ["kind", "rank", "name", "artist", "id", "plays", "minutes", "replay"]
+        writer = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+        writer.writeheader()
+        for kind, rows in sections.items():
+            writer.writerows({**r, "kind": kind} for r in rows)
+        body = buf.getvalue().rstrip("\r\n")
     elif format == "csv":
         body = "\n".join(
             format_output(rows, "csv", "none", full, extra_fields=extra)
