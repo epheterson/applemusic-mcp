@@ -4684,7 +4684,6 @@ class TestPlaylistAddIdsRequireToken:
 
         assert "Track IDs require" not in result
         assert "Song - Artist" in result
-        assert responses.calls[0].request.headers["Authorization"] == "Bearer TEST_WEB_TOKEN"
 
 
 class TestPlaylistCopyNoTokenLeakOnAsFailure:

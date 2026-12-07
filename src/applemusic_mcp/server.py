@@ -4689,8 +4689,8 @@ def _playlist_add(
 
         # Process IDs (catalog or library IDs)
         # NOTE: track IDs require the API to resolve catalog/library metadata
-        # before handing off to AppleScript. If the user has no developer
-        # token, fail with a specific message rather than letting the
+        # before handing off to AppleScript. Without the API sign-in, fail
+        # with a specific message rather than letting the
         # FileNotFoundError leak — same defensive class as _playlist_create
         # et al, just with a different fix shape (we can't avoid the API
         # entirely here, but we can tell the user exactly why their input
@@ -5666,8 +5666,8 @@ def _library_search(
             # a Claude session reading that error would (correctly) tell
             # the user to run generate-token+authorize — which is the EXACT
             # misleading-message bug v0.9.3 and v0.9.4 fought against. Only
-            # cascade when a token is actually configured (the API may see
-            # cloud-synced tracks AS hasn't seen yet).
+            # cascade when signed in to the API and the level allows the
+            # network (the API may see cloud-synced tracks AS hasn't seen yet).
             #
             # Genre is local-only and never cascades to the API, so a zero
             # result means zero — say so plainly. Without this, a configured
