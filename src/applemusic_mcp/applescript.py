@@ -1544,13 +1544,21 @@ def create_playlist(name: str, description: str = "") -> tuple[bool, str]:
     return run_applescript(script)
 
 
+# Re-raises only errors where Music itself failed: not running, timed out, Automation denied.
+_RETHROW_IF_MUSIC_FAILED = (
+    "            on error errMsg number errNum\n"
+    "                if errNum is in {-600, -609, -1712, -1743, -10810} then "
+    "error errMsg number errNum"
+)
+
+
 def _folder_path_applescript(path: str, *, create_missing: bool) -> str:
     """Generate AppleScript that walks a slash-separated folder path into `targetFolder`.
 
     e.g. "Summer/Chill/Deep" is the "Deep" folder inside "Chill" inside the top-level
     "Summer". A one-part path prefers a top-level folder but falls back to a nested one
-    of that name. Missing levels are created when `create_missing` is set, otherwise
-    the block returns an "ERROR:" string.
+    of that name. A level naming several folders returns an "ERROR:" string, as does a
+    missing level unless `create_missing` is set, which creates it.
     """
     parts = [p.strip() for p in path.split("/") if p.strip()]
     if not parts:
@@ -1560,44 +1568,43 @@ def _folder_path_applescript(path: str, *, create_missing: bool) -> str:
     # comparing each same-named folder's parent with the folder above it.
     blocks = []
     for depth, part in enumerate(_escape_for_applescript(p) for p in parts):
-        make = f'set targetFolder to make new folder playlist with properties {{name:"{part}"}}'
         find = f"""        set namedFolders to every folder playlist whose name is "{part}"
+        set matches to {{}}
 """
+        make = f'set targetFolder to make new folder playlist with properties {{name:"{part}"}}'
         if depth == 0:
-            find += """        set targetFolder to missing value
-        repeat with f in namedFolders
+            find += f"""        repeat with f in namedFolders
             try
                 get parent of f
-            on error
-                set targetFolder to contents of f
-                exit repeat
+{_RETHROW_IF_MUSIC_FAILED}
+                set end of matches to contents of f
             end try
         end repeat"""
             if len(parts) == 1:
                 find += """
-        if targetFolder is missing value and namedFolders is not {} then
-            set targetFolder to item 1 of namedFolders
-        end if"""
+        if matches is {} then set matches to namedFolders"""
             not_found = f"Folder not found: {part}"
         else:
-            find += """        set parentFolder to targetFolder
+            find += f"""        set parentFolder to targetFolder
         set parentID to persistent ID of parentFolder
-        set targetFolder to missing value
         repeat with f in namedFolders
             try
-                if persistent ID of parent of f is parentID then
-                    set targetFolder to contents of f
-                    exit repeat
-                end if
+                if persistent ID of parent of f is parentID then set end of matches to contents of f
+{_RETHROW_IF_MUSIC_FAILED}
             end try
         end repeat"""
             make += "\n            move targetFolder to parentFolder"
             not_found = f"Subfolder not found: {part}"
+        remedy = "Use its full path or rename one." if len(parts) == 1 else "Rename one."
+        refusal = f"folders named {part} match; refusing to pick one. {remedy}"
         missing = make if create_missing else f'return "ERROR:{not_found}"'
         blocks.append(
             f"""{find}
-        if targetFolder is missing value then
+        if (count of matches) > 1 then return "ERROR:" & (count of matches) & " {refusal}"
+        if matches is {{}} then
             {missing}
+        else
+            set targetFolder to item 1 of matches
         end if"""
         )
     return "\n".join(blocks)
@@ -1708,7 +1715,10 @@ def create_folder_path(path: str) -> tuple[bool, str]:
         return persistent ID of targetFolder
     end tell
     """
-    return run_applescript(script)
+    success, output = run_applescript(script)
+    if output.startswith("ERROR:"):
+        return False, output[6:]
+    return success, output
 
 
 def create_folder(name: str) -> tuple[bool, str]:
