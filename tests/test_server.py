@@ -4689,6 +4689,7 @@ class TestPlaylistAddIdsRequireToken:
     def test_music_level_refuses_ids_and_albums_by_permission(self, track, album, monkeypatch):
         monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         mock_asc = MagicMock()
         mock_asc.get_playlist_names.return_value = (True, ["Test"])
         monkeypatch.setattr(server, "asc", mock_asc)
