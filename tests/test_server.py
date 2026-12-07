@@ -9,7 +9,7 @@ import sys
 import re
 import responses
 
-from applemusic_mcp import server
+from applemusic_mcp import auth as auth_mod, server
 
 
 def _empty_amp_playlist_reads():
@@ -2855,7 +2855,7 @@ class TestAlbumDisambiguation:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         # Album-add path requires a developer token; mock so the test
         # reaches _resolve_album on systems without a real token (CI).
-        monkeypatch.setattr(server, "_has_developer_token", lambda: True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
 
         mock_asc = MagicMock()
         mock_asc.get_playlists.return_value = (
@@ -4581,9 +4581,9 @@ class TestPlaylistAddIdsRequireToken:
             [p["name"] for p in mock_asc.get_playlists.return_value[1]],
         )
 
-        # No token configured — _has_developer_token returns False,
+        # No token configured — _can_use_library_api returns False,
         # which the new ID-guard catches and surfaces a specific message.
-        monkeypatch.setattr(server, "_has_developer_token", lambda: False)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
 
         # If the guard didn't fire, this would raise the misleading
         # FileNotFoundError. Patch get_headers to fail loudly so the
@@ -4628,7 +4628,7 @@ class TestPlaylistAddIdsRequireToken:
             True,
             [p["name"] for p in mock_asc.get_playlists.return_value[1]],
         )
-        monkeypatch.setattr(server, "_has_developer_token", lambda: False)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
 
         # If we reach get_headers, the guard didn't fire.
         def fail_loud():
@@ -4651,6 +4651,43 @@ class TestPlaylistAddIdsRequireToken:
 
         assert "Adding by album requires an API token" in result
         assert "Developer token not found" not in result
+
+    @responses.activate
+    def test_id_adds_with_only_the_web_sign_in(self, mock_config_dir, monkeypatch):
+        """Issue #88: no generated `--dev` token, only the harvested web-player
+        token and a media-user-token from `applemusic-mcp login`."""
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server.time, "sleep", lambda _: None)
+        monkeypatch.setattr(auth_mod, "resolve_web_token", lambda: "WEB_TOKEN")
+        monkeypatch.setattr(server, "get_user_token", lambda: "USER_TOKEN")
+        monkeypatch.setattr(server, "get_storefront", lambda: "us")
+
+        mock_asc = MagicMock()
+        mock_asc.get_playlist_names.return_value = (True, ["Test"])
+        mock_asc.track_exists_in_playlist.return_value = (True, False)
+        mock_asc.add_track_to_playlist.return_value = (True, "ok")
+        monkeypatch.setattr(server, "asc", mock_asc)
+
+        responses.add(responses.POST, f"{server.BASE_URL}/me/library", status=202)
+        responses.add(
+            responses.GET,
+            f"{server.BASE_URL}/catalog/us/songs/6776384588",
+            json={"data": [{"attributes": {"name": "Song", "artistName": "Artist"}}]},
+        )
+
+        result = server._playlist_add(
+            playlist="Test",
+            track="6776384588",
+            album="",
+            artist="",
+            allow_duplicates=False,
+            verify=False,
+            auto_add=True,
+        )
+
+        assert "Track IDs require" not in result
+        assert "Song - Artist" in result
+        assert responses.calls[0].request.headers["Authorization"] == "Bearer WEB_TOKEN"
 
 
 class TestPlaylistCopyNoTokenLeakOnAsFailure:
@@ -4784,7 +4821,7 @@ class TestLibrarySearchEmptyDoesNotLeakToken:
         monkeypatch.setattr(server, "asc", mock_asc)
 
         # No token configured. If cascade fires, this is the misleading error.
-        monkeypatch.setattr(server, "_has_developer_token", lambda: False)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
 
         # If get_headers reaches the API, the regression has happened.
         def fail_loud():
@@ -4863,7 +4900,7 @@ class TestLibrarySearchEmptyDoesNotLeakToken:
         mock_asc.search_library_page.return_value = (True, [], 0, "")
         mock_asc.classify_error = real_asc.classify_error
         monkeypatch.setattr(server, "asc", mock_asc)
-        monkeypatch.setattr(server, "_has_developer_token", lambda: False)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
 
         result = server._library_search("nonexistent", types="albums")
         assert "No albums found" in result
@@ -4879,7 +4916,7 @@ class TestLibrarySearchEmptyDoesNotLeakToken:
         mock_asc.search_library_page.return_value = (True, [], 0, "")
         mock_asc.classify_error = real_asc.classify_error
         monkeypatch.setattr(server, "asc", mock_asc)
-        monkeypatch.setattr(server, "_has_developer_token", lambda: False)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
 
         result = server._library_search("anything")
         assert "catalog(action='search'" in result

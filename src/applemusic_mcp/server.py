@@ -4500,12 +4500,13 @@ def _playlist_add(
         # equivalent for fetching an album's tracklist by name. Without a
         # token we'd leak "Developer token not found" (same class as the
         # ID-guard below). Tell the user clearly what's needed.
-        if not _has_developer_token():
+        if not _can_use_library_api():
             return (
                 "Error: Adding by album requires an API token (the album's "
                 "tracklist is fetched from the catalog). To add tracks "
                 "without a token, pass them by name. To configure an API "
-                "token, run: applemusic-mcp login --dev"
+                "token, run `applemusic-mcp login` (browser sign-in, no Apple "
+                "Developer account) or `applemusic-mcp login --dev`."
             )
         resolved_albums = _resolve_album(album, artist)
         for r in resolved_albums:
@@ -4697,12 +4698,13 @@ def _playlist_add(
         # entirely here, but we can tell the user exactly why their input
         # type isn't workable on this configuration).
         if ids_list:
-            if not _has_developer_token():
+            if not _can_use_library_api():
                 errors.append(
                     "Track IDs require an API token on macOS (resolving the ID's "
                     "catalog metadata uses the REST API). To add by ID without a "
                     "token, pass the track by name instead. To configure an API "
-                    "token, run: applemusic-mcp login --dev"
+                    "token, run `applemusic-mcp login` (browser sign-in, no Apple "
+                    "Developer account) or `applemusic-mcp login --dev`."
                 )
                 ids_list = []  # Skip the ID loop below
 
@@ -5676,7 +5678,7 @@ def _library_search(
             # when it ran fine and simply matched nothing.
             if types == "genre":
                 return f"No tracks found in library with genre matching " f"'{query}'."
-            if not _has_developer_token():
+            if not _can_use_library_api():
                 return (
                     f"No {types} found in library. "
                     f"To search the Apple Music catalog instead, use "
