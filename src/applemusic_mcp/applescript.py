@@ -1544,51 +1544,68 @@ def create_playlist(name: str, description: str = "") -> tuple[bool, str]:
     return run_applescript(script)
 
 
-def _resolve_folder_path_applescript(path: str) -> str:
-    """Generate AppleScript to resolve a slash-separated folder path.
+def _folder_path_applescript(path: str, *, create_missing: bool) -> str:
+    """Generate AppleScript that walks a slash-separated folder path into `targetFolder`.
 
-    e.g. "Summer/Chill/Deep" resolves to the "Deep" folder inside "Chill" inside "Summer".
-    Sets `targetFolder` to the resolved folder playlist.
-
-    Args:
-        path: Slash-separated folder path
-
-    Returns:
-        AppleScript code block that sets targetFolder
+    e.g. "Summer/Chill/Deep" is the "Deep" folder inside "Chill" inside the top-level
+    "Summer". A one-part path prefers a top-level folder but falls back to a nested one
+    of that name. Missing levels are created when `create_missing` is set, otherwise
+    the block returns an "ERROR:" string.
     """
     parts = [p.strip() for p in path.split("/") if p.strip()]
     if not parts:
         return '        return "ERROR:Empty folder path"'
 
-    safe_parts = [_escape_for_applescript(p) for p in parts]
-
-    if len(safe_parts) == 1:
-        return f"""        try
-            set targetFolder to first folder playlist whose name is "{safe_parts[0]}"
-        on error
-            return "ERROR:Folder not found: {safe_parts[0]}"
-        end try"""
-
-    # Multi-level: walk down the tree
-    lines = []
-    lines.append(
-        f"""        try
-            set targetFolder to first folder playlist whose name is "{safe_parts[0]}"
-        on error
-            return "ERROR:Folder not found: {safe_parts[0]}"
-        end try"""
-    )
-
-    for part in safe_parts[1:]:
-        lines.append(
-            f"""        try
-            set targetFolder to first folder playlist of targetFolder whose name is "{part}"
-        on error
-            return "ERROR:Subfolder not found: {part}"
-        end try"""
+    # Music has no `folder playlist of <folder>` element, so a child is found by
+    # comparing each same-named folder's parent with the folder above it.
+    blocks = []
+    for depth, part in enumerate(_escape_for_applescript(p) for p in parts):
+        make = f'set targetFolder to make new folder playlist with properties {{name:"{part}"}}'
+        find = f"""        set namedFolders to every folder playlist whose name is "{part}"
+"""
+        if depth == 0:
+            find += """        set targetFolder to missing value
+        repeat with f in namedFolders
+            try
+                get parent of f
+            on error
+                set targetFolder to contents of f
+                exit repeat
+            end try
+        end repeat"""
+            if len(parts) == 1:
+                find += """
+        if targetFolder is missing value and namedFolders is not {} then
+            set targetFolder to item 1 of namedFolders
+        end if"""
+            not_found = f"Folder not found: {part}"
+        else:
+            find += """        set parentFolder to targetFolder
+        set parentID to persistent ID of parentFolder
+        set targetFolder to missing value
+        repeat with f in namedFolders
+            try
+                if persistent ID of parent of f is parentID then
+                    set targetFolder to contents of f
+                    exit repeat
+                end if
+            end try
+        end repeat"""
+            make += "\n            move targetFolder to parentFolder"
+            not_found = f"Subfolder not found: {part}"
+        missing = make if create_missing else f'return "ERROR:{not_found}"'
+        blocks.append(
+            f"""{find}
+        if targetFolder is missing value then
+            {missing}
+        end if"""
         )
+    return "\n".join(blocks)
 
-    return "\n".join(lines)
+
+def _resolve_folder_path_applescript(path: str) -> str:
+    """Generate AppleScript that sets `targetFolder` to an existing folder path."""
+    return _folder_path_applescript(path, create_missing=False)
 
 
 def get_folder_tree() -> tuple[bool, str]:
@@ -1682,42 +1699,13 @@ def create_folder_path(path: str) -> tuple[bool, str]:
     Returns:
         Tuple of (success, leaf folder ID or error)
     """
-    parts = [p.strip() for p in path.split("/") if p.strip()]
-    if not parts:
+    if not any(p.strip() for p in path.split("/")):
         return False, "Empty folder path"
 
-    safe_parts = [_escape_for_applescript(p) for p in parts]
-
-    # Build AppleScript that creates each level
-    create_lines = []
-    for i, part in enumerate(safe_parts):
-        if i == 0:
-            # Top-level: create if not exists
-            create_lines.append(
-                f"""
-        try
-            set folder{i} to first folder playlist whose name is "{part}"
-        on error
-            set folder{i} to make new folder playlist with properties {{name:"{part}"}}
-        end try"""
-            )
-        else:
-            # Nested: create inside parent if not exists
-            create_lines.append(
-                f"""
-        try
-            set folder{i} to first folder playlist of folder{i-1} whose name is "{part}"
-        on error
-            set folder{i} to make new folder playlist with properties {{name:"{part}"}}
-            move folder{i} to folder{i-1}
-        end try"""
-            )
-
-    last_idx = len(safe_parts) - 1
     script = f"""
     tell application "Music"
-{"".join(create_lines)}
-        return persistent ID of folder{last_idx}
+{_folder_path_applescript(path, create_missing=True)}
+        return persistent ID of targetFolder
     end tell
     """
     return run_applescript(script)

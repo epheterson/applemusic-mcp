@@ -4186,11 +4186,8 @@ def _playlist_create_in_folder(name: str, folder: str, description: str = "") ->
             )
         return f"Created playlist '{name}' in folder '{folder}'"
 
-    # Ensure folder exists (ignore errors — folder may already exist)
-    if "/" in folder:
-        asc.create_folder_path(folder)
-    else:
-        asc.create_folder(folder)
+    # Find or create the folder; a failure here surfaces as the move's error below
+    asc.create_folder_path(folder)
 
     # Create the playlist
     create_result = _playlist_create(name, description)
