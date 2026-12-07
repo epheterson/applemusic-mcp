@@ -124,6 +124,12 @@ class ResolvedPlaylist:
     api_id: str | None = None  # API playlist ID (p.XXX) for REST calls
     applescript_name: str | None = None  # Playlist name for AppleScript operations
     persistent_id: str | None = None  # Hex ID from AppleScript (e.g., 583528883966122E)
+    name: str | None = None  # The playlist's real name when picked by persistent ID
+
+    @property
+    def label(self) -> str | None:
+        """The name to show people: the real name even when picked by ID."""
+        return self.name or self.applescript_name
     raw_input: str = ""  # Original input from user
     error: str | None = None  # Error message if resolution failed
     fuzzy_match: FuzzyMatchResult | None = None  # Fuzzy match details if applicable
@@ -1799,7 +1805,7 @@ def _playlist_add_api(
     # knows if "Rock" landed in "Rock & Roll Classics".
     dest = f"'{fuzzy.matched_name}'" if fuzzy and fuzzy.matched_name else f"'{playlist}'"
     out = f"Added {len(landed)} track(s) to {dest}:\n" + "\n".join(
-        f"  + {n} (added to library + playlist via the Apple Music web API)" for n in landed
+        f"  + {n} (in your library and the playlist, via the Apple Music web API)" for n in landed
     )
     if dropped:
         out += (
@@ -2082,6 +2088,26 @@ def _find_api_playlist_by_name(name: str) -> tuple[str | None, FuzzyMatchResult 
     return None, None
 
 
+# A Music.app persistent ID, as playlist(action="list") shows it.
+_PERSISTENT_ID_RE = re.compile(r"^[0-9A-Fa-f]{16}$")
+
+
+def _same_name_error(name: str, count: int) -> str:
+    """Several Music.app playlists share ``name``: list each one's ID to pick by."""
+    ok, rows = asc.get_playlists()
+    same = [r for r in rows if r.get("name", "").lower() == name.lower()] if ok else []
+    if not same:
+        return (
+            f"Error: {count} playlists in Music.app are named {name!r}. "
+            "Pass one's ID from playlist(action='list', filter=...) instead."
+        )
+    picks = ", ".join(f"{r['id']} ({r.get('track_count', 0)} songs)" for r in same)
+    return (
+        f"Error: {len(same)} playlists in Music.app are named {name!r}. "
+        f"Pass one's ID instead: {picks}."
+    )
+
+
 def _resolve_playlist(playlist: str) -> ResolvedPlaylist:
     """Resolve a playlist parameter to all available identifiers.
 
@@ -2092,6 +2118,7 @@ def _resolve_playlist(playlist: str) -> ResolvedPlaylist:
 
     Auto-detects based on pattern:
     - Matches "p." + alphanumeric only → playlist ID (e.g., p.ABC123xyz)
+    - 16 hex digits naming a Music.app playlist (macOS) → its persistent ID
     - Otherwise → playlist name, tries to find API ID first for better performance
 
     Args:
@@ -2116,6 +2143,18 @@ def _resolve_playlist(playlist: str) -> ResolvedPlaylist:
             applescript_name=None,  # Not available without lookup
         )
 
+    # A Music.app persistent ID (from playlist list) names exactly one playlist.
+    # The Music.app scripts take the ID itself, so a repeated name can't send
+    # them to another playlist; the name is kept for messages and API lookups.
+    # A 16-hex string that isn't an ID is resolved as a name below.
+    if APPLESCRIPT_AVAILABLE and _PERSISTENT_ID_RE.match(playlist):
+        real_name = asc.playlist_name_by_id(playlist)
+        if real_name is not None:
+            pid = playlist.upper()
+            return ResolvedPlaylist(
+                raw_input=playlist, persistent_id=pid, applescript_name=pid, name=real_name
+            )
+
     # User provided a name - try to find API ID first (faster than AppleScript)
     api_id, fuzzy_match = _find_api_playlist_by_name(playlist)
 
@@ -2128,13 +2167,7 @@ def _resolve_playlist(playlist: str) -> ResolvedPlaylist:
             wanted = playlist.lower()
             exact = [n for n in names if n.lower() == wanted]
             if len(exact) > 1:
-                return ResolvedPlaylist(
-                    raw_input=playlist,
-                    error=(
-                        f"Error: {len(exact)} playlists in Music.app are named {playlist!r}. "
-                        "Rename one so it's clear which to use."
-                    ),
-                )
+                return ResolvedPlaylist(raw_input=playlist, error=_same_name_error(playlist, len(exact)))
             if exact:
                 return ResolvedPlaylist(raw_input=playlist, api_id=None, applescript_name=exact[0])
 
@@ -3113,7 +3146,7 @@ def _auto_search_and_add_to_playlist(
                 return (
                     True,
                     f"{found_name} - {found_artist} "
-                    "(added to library + playlist via the Apple Music API)",
+                    "(in your library and the playlist, via the Apple Music API)",
                     steps,
                 )
             return (
@@ -3554,9 +3587,8 @@ def _playlist_tracks(
                         # Find matching playlist by name
                         for pl in playlists:
                             pl_name = pl.get("attributes", {}).get("name", "")
-                            if _loose_equals(pl_name, resolved.applescript_name) or _loose_contains(
-                                resolved.applescript_name, pl_name
-                            ):
+                            wanted = resolved.label
+                            if _loose_equals(pl_name, wanted) or _loose_contains(wanted, pl_name):
                                 api_playlist_id = pl.get("id")
                                 break
 
@@ -3675,7 +3707,7 @@ def _playlist_tracks(
             except Exception:
                 pass  # API not available - explicit stays "Unknown"
 
-        safe_name = "".join(c if c.isalnum() else "_" for c in resolved.applescript_name)
+        safe_name = "".join(c if c.isalnum() else "_" for c in resolved.label)
         result = format_output(
             track_data,
             format,
@@ -3702,7 +3734,7 @@ def _playlist_tracks(
             audit_log.log_action(
                 "playlist_query",
                 {
-                    "playlist": resolved.applescript_name,
+                    "playlist": resolved.label,
                     # Unknown (None) when a filtered read stopped at its limit: log the
                     # matches seen so far, a lower bound, not a misleading 0.
                     "track_count": (
@@ -4247,7 +4279,7 @@ def _playlist_add_preview(
     resolved = _resolve_playlist(playlist.strip())
     if resolved.error:
         return resolved.error
-    dest = resolved.applescript_name or resolved.api_id or playlist.strip()
+    dest = resolved.label or resolved.api_id or playlist.strip()
 
     # Existing contents, so "already there" is reported rather than discovered at
     # write time. Best-effort: without an api_id we simply can't diff, and saying
@@ -4619,7 +4651,7 @@ def _playlist_add(
                         success = False
                         result = (
                             f"AppleScript reported success but the track did not "
-                            f"persist in '{resolved.applescript_name}' after retry. "
+                            f"persist in '{resolved.label}' after retry. "
                             f"Music.app silently reverted the edit server-side (an Apple "
                             f"bug — a manual right-click add fails the same way). Quit and "
                             f"reopen Music.app, then retry; re-adding without relaunching "
@@ -4790,7 +4822,7 @@ def _playlist_add(
         if added:
             audit_log.log_action(
                 "add_to_playlist",
-                {"playlist": resolved.applescript_name, "tracks": added, "method": "applescript"},
+                {"playlist": resolved.label, "tracks": added, "method": "applescript"},
                 undo_info={"playlist_name": resolved.applescript_name, "tracks": added},
             )
 
@@ -4798,7 +4830,7 @@ def _playlist_add(
         fuzzy_info = _format_fuzzy_match(resolved.fuzzy_match)
         if added and not errors:
             return (
-                f"Added {len(added)} track(s) to '{resolved.applescript_name}':\n"
+                f"Added {len(added)} track(s) to '{resolved.label}':\n"
                 + "\n".join(f"  + {t}" for t in added)
                 + fuzzy_info
             )
@@ -5036,16 +5068,24 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
         if not success:
             return f"Error: {_format_applescript_error(str(_page), 'read source playlist')}"
         if not total:
-            return f"Error: Playlist '{resolved.applescript_name}' is empty"
+            return f"Error: Playlist '{resolved.label}' is empty"
         # Pin the source before the copy exists: by name, copying "Mix" to a new
         # "Mix" could find the new, empty one.
         success, source_id = asc.get_playlist_persistent_id(resolved.applescript_name)
         if not success:
             return f"Error: {_format_applescript_error(str(source_id), 'read source playlist')}"
 
+        ok, names = asc.get_playlist_names()
+        name_taken = ok and any(n.lower() == new_name.lower() for n in names)
         success, new_playlist_id = asc.create_playlist(new_name, "")
         if not success:
             return f"Error creating playlist: {_format_applescript_error(str(new_playlist_id), 'create destination playlist')}"
+        same_name = (
+            f". Another playlist is already named '{new_name}'; use the ID "
+            f"{new_playlist_id} to pick this one."
+            if name_taken
+            else ""
+        )
 
         # Copy the source's own tracks into the new playlist, found by its
         # persistent ID. Looking each track up by name took ~0.4s a track and
@@ -5058,7 +5098,7 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
             audit_log.log_action(
                 "copy_playlist",
                 {
-                    "source": resolved.applescript_name,
+                    "source": resolved.label,
                     "destination": new_name,
                     "error": str(result),
                     "method": "applescript",
@@ -5067,11 +5107,11 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
             )
             return (
                 f"Error: created '{new_name}' (ID: {new_playlist_id}) but copying into it failed: "
-                f"{_format_applescript_error(str(result), 'copy tracks')}"
+                f"{_format_applescript_error(str(result), 'copy tracks')}{same_name}"
             )
         added, total, refused = result
         details = {
-            "source": resolved.applescript_name,
+            "source": resolved.label,
             "destination": new_name,
             "track_count": added,
             "method": "applescript",
@@ -5096,10 +5136,11 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
                 failed_note = f", including {failed_list}" if partial else f": {failed_list}"
             return (
                 f"Created '{new_name}' (ID: {new_playlist_id}) with {added}/{total} tracks. "
-                f"Music.app couldn't copy {total - added}{failed_note}{fuzzy_info}"
+                f"Music.app couldn't copy {total - added}{failed_note}{fuzzy_info}{same_name}"
             )
         return (
-            f"Created '{new_name}' (ID: {new_playlist_id}) with {added} tracks (macOS){fuzzy_info}"
+            f"Created '{new_name}' (ID: {new_playlist_id}) with {added} tracks "
+            f"(macOS){fuzzy_info}{same_name}"
         )
 
     # === API mode (by ID) ===
@@ -5128,6 +5169,9 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
                 break  # Last page
             offset += 100
 
+        name_taken = any(
+            _loose_equals(p.get("name", ""), new_name) for p in amp_api.list_playlists()
+        )
         # Create new playlist
         body = {"attributes": {"name": new_name}}
         response = requests.post(
@@ -5162,7 +5206,15 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
             undo_info={"playlist_name": new_name, "playlist_id": new_id},
         )
         fuzzy_info = _format_fuzzy_match(resolved.fuzzy_match)
-        return f"Created '{new_name}' (ID: {new_id}) with {len(all_tracks)} tracks{fuzzy_info}"
+        same_name = (
+            f". Another playlist is already named '{new_name}'; use the ID {new_id} to pick this one."
+            if name_taken
+            else ""
+        )
+        return (
+            f"Created '{new_name}' (ID: {new_id}) with {len(all_tracks)} tracks"
+            f"{fuzzy_info}{same_name}"
+        )
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -5281,7 +5333,7 @@ def playlist(
     auto_add: Optional[bool] = None,
     replace: str = "",
 ) -> str:
-    """Playlist and folder operations. Actions: list, folders (macOS — show the folder tree; folders are NOT in `list`), tracks, search, create, add, copy, move, path (macOS), remove, delete, rename. (move/remove/delete/rename work on every OS — via Music.app on macOS, via the web API on Windows/Linux. Only folders/path are macOS-only.) To find a playlist by name, use action='list' with filter='alice' (loose name match) rather than action='search', which searches the TRACKS inside a given playlist and needs a playlist param. action='tracks' returns one page: limit (default 500; 0 = every track) caps the tracks returned, offset pages through longer playlists, and the text header shows 'start-end of total' with a note when more remain; filter (loose match on track name or artist) is applied across the whole playlist, then paged. Folders support slash-separated paths (e.g. 'Summer/Chill/Deep'). Apple Music playlists in the library, such as 'Replay 2025', work here like any playlist; for the Replay stats or to add the Replay playlists, use library(action='replay'). For action='add', `track` accepts a song NAME, a catalog song id (a numeric id like '1440857781' — pins the EXACT edition, avoiding name/album version mismatches), or a library id; set auto_add=True to find tracks not already in the user's library — this is required to add catalog songs the user doesn't own. Note: adding a not-yet-owned catalog track to a Music.app-made playlist is two-step — it's added to the library over the API, then attached locally once iCloud syncs it down (usually seconds). If the sync is slow it may return "added to your library — re-run to attach"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes to the foreground as a last-resort sync nudge — expected, not a glitch. To SWAP one track for another, use action='add' with `replace`=<the old track to remove>: it adds the new track, confirms it actually persisted, and only THEN removes the old one — so if the add silently reverts (a Music.app bug), the old track is kept rather than lost."""
+    """Playlist and folder operations. Actions: list, folders (macOS — show the folder tree; folders are NOT in `list`), tracks, search, create, add, copy, move, path (macOS), remove, delete, rename. (move/remove/delete/rename work on every OS — via Music.app on macOS, via the web API on Windows/Linux. Only folders/path are macOS-only.) On macOS any playlist input also takes the playlist's ID from action='list' (16 hex characters), which picks exactly that one when names repeat. To find a playlist by name, use action='list' with filter='alice' (loose name match) rather than action='search', which searches the TRACKS inside a given playlist and needs a playlist param. action='tracks' returns one page: limit (default 500; 0 = every track) caps the tracks returned, offset pages through longer playlists, and the text header shows 'start-end of total' with a note when more remain; filter (loose match on track name or artist) is applied across the whole playlist, then paged. Folders support slash-separated paths (e.g. 'Summer/Chill/Deep'). Apple Music playlists in the library, such as 'Replay 2025', work here like any playlist; for the Replay stats or to add the Replay playlists, use library(action='replay'). For action='add', `track` accepts a song NAME, a catalog song id (a numeric id like '1440857781' — pins the EXACT edition, avoiding name/album version mismatches), or a library id; set auto_add=True to find tracks not already in the user's library — this is required to add catalog songs the user doesn't own. Note: adding a not-yet-owned catalog track to a Music.app-made playlist is two-step — it's added to the library over the API, then attached locally once iCloud syncs it down (usually seconds). If the sync is slow it may return "added to your library — re-run to attach"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes to the foreground as a last-resort sync nudge — expected, not a glitch. To SWAP one track for another, use action='add' with `replace`=<the old track to remove>: it adds the new track, confirms it actually persisted, and only THEN removes the old one — so if the add silently reverts (a Music.app bug), the old track is kept rather than lost."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "list":
@@ -5402,6 +5454,8 @@ def playlist(
         if err := _macos_only("move"):
             return err
         if asc.is_subscription_playlist(playlist):
+            # Picked by ID: the API move finds it by its exact name.
+            playlist = asc.playlist_name_by_id(playlist) or playlist
             # Music.app scripting can't move Apple Music playlists such as
             # Replay (subscription playlists), and recreating one would lose
             # it; the web API moves them. Exact name only, so a partial name
@@ -9244,7 +9298,7 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
                 return (
                     "✓ Signed in via Safari — no Chrome needed. Playback uses Music.app; "
                     "for the cross-platform Chrome web player, "
-                    "`pip install 'applemusic-mcp[browser]'`."
+                    "`uvx --with 'applemusic-mcp[browser]' applemusic-mcp serve` in your MCP client's command (or `pip install 'applemusic-mcp[browser]'`)."
                 )
             from . import browser
 
@@ -9254,7 +9308,7 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
                     'Advanced → "Show features for web developers", then Develop → "Allow '
                     'JavaScript from Apple Events", sign into Apple Music at music.apple.com '
                     "in Safari, and ask me to sign in again. Or install the Chrome web "
-                    "player: `pip install 'applemusic-mcp[browser]'`, then ask again."
+                    "player: `uvx --with 'applemusic-mcp[browser]' applemusic-mcp serve` in your MCP client's command (or `pip install 'applemusic-mcp[browser]'`), then ask again."
                 )
             # Chrome/Playwright is installed — fall through to the Chrome flow.
 
@@ -10394,7 +10448,7 @@ def _playlist_remove(
         else:
             errors.append(
                 f"{err_prefix}: AppleScript reported success but the track still "
-                f"appears in '{resolved.applescript_name}' — Music.app silently reverted "
+                f"appears in '{resolved.label}' — Music.app silently reverted "
                 f"the edit server-side (an Apple bug; a manual remove fails the same way). "
                 f"Quit and reopen Music.app, then retry."
             )
@@ -10463,7 +10517,7 @@ def _playlist_remove(
     if results:
         audit_log.log_action(
             "remove_from_playlist",
-            {"playlist": resolved.applescript_name, "tracks": results},
+            {"playlist": resolved.label, "tracks": results},
             undo_info={"playlist_name": resolved.applescript_name, "tracks": results},
         )
 
@@ -10606,12 +10660,15 @@ def _playlist_delete(playlist_name: str) -> str:
 
     success, result = asc.delete_playlist(playlist_name)
     if success:
-        # Log deletion with undo info
+        # The script reports the real name, which an ID input doesn't carry.
+        deleted = playlist_name
+        if result.startswith("Deleted playlist: "):
+            deleted = result.removeprefix("Deleted playlist: ")
         audit_log.log_action(
             "delete_playlist",
-            {"name": playlist_name, "track_count": track_count},
+            {"name": deleted, "track_count": track_count},
             undo_info={
-                "playlist_name": playlist_name,
+                "playlist_name": deleted,
                 "tracks": track_names,
                 "note": "Recreate playlist and re-add tracks",
             },
@@ -10629,11 +10686,15 @@ def _playlist_rename(playlist_name: str, new_name: str) -> str:
 
     success, result = asc.rename_playlist(playlist_name, new_name)
     if success:
-        # Log rename for audit trail
+        # The script reports the real old name, which an ID input doesn't carry.
+        old_name = playlist_name
+        suffix = f" → {new_name}"
+        if result.startswith("Renamed: ") and result.endswith(suffix):
+            old_name = result.removeprefix("Renamed: ").removesuffix(suffix)
         audit_log.log_action(
             "rename_playlist",
-            {"old_name": playlist_name, "new_name": new_name},
-            undo_info={"note": f"Rename back to '{playlist_name}'"},
+            {"old_name": old_name, "new_name": new_name},
+            undo_info={"note": f"Rename back to '{old_name}'"},
         )
         return result
     return f"Error: {result}"

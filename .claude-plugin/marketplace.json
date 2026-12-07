@@ -1,0 +1,15 @@
+{
+  "name": "applemusic-mcp",
+  "description": "The unofficial Apple Music plugin for Claude.",
+  "owner": {
+    "name": "Eric Pheterson",
+    "url": "https://github.com/epheterson"
+  },
+  "plugins": [
+    {
+      "name": "applemusic-mcp",
+      "source": "./plugin",
+      "description": "Apple Music library, playlists, catalog, playback and Up Next for Claude. Unofficial."
+    }
+  ]
+}

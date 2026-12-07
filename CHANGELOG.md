@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.23.0] - 2026-12-06
+
+Apple Music Replay for every year, playlists you can pick by ID, and a `status` that shows the macOS permissions. Replay started with [@besthunterhj](https://github.com/besthunterhj) ([#84](https://github.com/epheterson/applemusic-mcp/pull/84)).
+
+### Added
+
+| What | How |
+|---|---|
+| Apple Music Replay | `library(action="replay")`: top songs, albums and artists for any year or all-time, with play counts when signed in |
+| Replay playlists | `year="list"` shows each with its link; `replay_action="add"` adds them, then they play and move like your other playlists |
+| Pick a playlist by ID (macOS) | Pass the ID `playlist list` shows; a same-name refusal lists each one's ID |
+| macOS permissions in `status` | Each permission the level needs, what it's used for, and the fix |
+
+- **Without the sign-in**, Replay reads the Replay playlists you added in Music.app (top songs, in rank order).
+- **Copying to a name already in use** warns and gives the new playlist's ID.
+
+### Fixed
+
+- **macOS:** the playlist list includes Apple Music playlists you added, such as Replay.
+- **macOS:** checking whether Music is running no longer asks to control System Events.
+- **macOS:** a copy that stops on a refused track no longer copies tracks twice.
+- **Web API:** adds say the song is in your library and the playlist, not that it was newly added.
+- **`login`:** the Chrome hint gives the `uvx --with` form for uvx users.
+
 ## [0.22.1] - 2026-11-07
 
 `playlist copy` on macOS is fast and exact, library songs add over the web API again, and `login` waits for you to sign in.

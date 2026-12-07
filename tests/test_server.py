@@ -1636,6 +1636,7 @@ class TestResolvePlaylistPrefersExactName:
         calls = []
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda n: api_hit)
+        monkeypatch.setattr(server.asc, "get_playlists", lambda: (False, "not needed here"))
 
         def get_names():
             calls.append(1)

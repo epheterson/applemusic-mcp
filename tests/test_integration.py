@@ -168,7 +168,11 @@ def test_array_removal(monkeypatch):
         server,
         "_resolve_playlist",
         lambda p: _t.SimpleNamespace(
-            applescript_name=TEST_PLAYLIST, api_id=None, error=None, fuzzy_match=None
+            applescript_name=TEST_PLAYLIST,
+            label=TEST_PLAYLIST,
+            api_id=None,
+            error=None,
+            fuzzy_match=None,
         ),
     )
     result = server.playlist(

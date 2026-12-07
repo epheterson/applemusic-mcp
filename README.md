@@ -74,6 +74,13 @@ Music.app's catalog search and catalog play click inside the app, so at a set le
 claude mcp add "Apple Music" -- uvx applemusic-mcp serve --level music
 ```
 
+Or as a **Claude Code plugin**, which adds a skill that teaches Claude the tools (it runs at the default level, `full`):
+
+```
+/plugin marketplace add epheterson/applemusic-mcp
+/plugin install applemusic-mcp@applemusic-mcp
+```
+
 **Claude Desktop / Cursor / Cline / Windsurf**, install once, then add the config block:
 
 ```bash
