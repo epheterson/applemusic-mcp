@@ -2635,7 +2635,7 @@ class TestPlaylistAddIdsWithNoToken:
         )
         # Catalog ID input
         result = server._playlist_add("My PL", "1234567890")
-        assert "Error" in result or "token" in result.lower() or "login --dev" in result
+        assert "Track IDs require an API token" in result
 
     def test_all_tracks_duplicate_returns_no_tracks_added(self, monkeypatch):
         """When all tracks are skipped as duplicates."""

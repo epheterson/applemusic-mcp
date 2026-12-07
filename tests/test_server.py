@@ -4685,6 +4685,25 @@ class TestPlaylistAddIdsRequireToken:
         assert "Track IDs require" not in result
         assert "Song - Artist" in result
 
+    @pytest.mark.parametrize("track, album", [("6776384588", ""), ("", "1440783617")])
+    def test_music_level_refuses_ids_and_albums_by_permission(self, track, album, monkeypatch):
+        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
+        mock_asc = MagicMock()
+        mock_asc.get_playlist_names.return_value = (True, ["Test"])
+        monkeypatch.setattr(server, "asc", mock_asc)
+
+        def fail_loud():
+            raise AssertionError("get_headers() reached at the music level")
+
+        monkeypatch.setattr(server, "get_headers", fail_loud)
+
+        result = server._playlist_add(playlist="Test", track=track, album=album, artist="")
+
+        assert "isn't allowed at this server's permission level (music)" in result
+        assert "API token" not in result
+
 
 class TestPlaylistCopyNoTokenLeakOnAsFailure:
     """Regression test for _playlist_copy AS-mode (by-name path). The fix
