@@ -335,6 +335,75 @@ def test_get_playlist_names_is_one_script(monkeypatch):
     assert "count of tracks" not in seq.calls[0]
 
 
+def test_playlist_names_starting_with_includes_apple_music_playlists(monkeypatch):
+    # Replay playlists are subscription playlists: `every user playlist` misses them.
+    seq = Seq([(True, "Replay 2025\nReplay All Time")])
+    setrun(monkeypatch, seq)
+    assert asc.get_playlist_names_starting_with("Replay ") == (
+        True,
+        ["Replay 2025", "Replay All Time"],
+    )
+    assert 'name of every playlist whose name starts with "Replay "' in seq.calls[0]
+
+
+def test_playlist_names_starting_with_escapes_and_reports_errors(monkeypatch):
+    seq = Seq([(False, "Not authorized (-1743)")])
+    setrun(monkeypatch, seq)
+    assert asc.get_playlist_names_starting_with('a"b') == (False, "Not authorized (-1743)")
+    assert 'starts with "a\\"b"' in seq.calls[0]
+
+
+def test_find_playlist_prefers_an_exact_apple_music_playlist_over_a_partial_own_one():
+    script = asc._find_playlist_applescript("Replay 2018")
+    exact_sub = script.index('first subscription playlist whose name is "Replay 2018"')
+    assert script.index('first user playlist whose name is "Replay 2018"') < exact_sub
+    assert exact_sub < script.index('first user playlist whose name contains "Replay 2018"')
+
+
+def test_is_subscription_playlist(monkeypatch):
+    seq = Seq([(True, "true")])
+    setrun(monkeypatch, seq)
+    assert asc.is_subscription_playlist('Replay "2018"') is True
+    assert 'every subscription playlist whose name is "Replay \\"2018\\""' in seq.calls[0]
+    setrun(monkeypatch, Seq([(False, "-1743")]))
+    assert asc.is_subscription_playlist("Replay 2018") is False
+
+
+def test_bulk_list_reads_apple_music_playlists_without_hiding_errors(monkeypatch):
+    seq = Seq([(True, "")])
+    setrun(monkeypatch, seq)
+    asc._get_playlists_bulk()
+    assert "properties of every subscription playlist" in seq.calls[0]
+    # A failed read must fail the bulk script (so the slow path runs), not
+    # quietly drop every Apple Music playlist.
+    assert "set subProps to {}" not in seq.calls[0]
+
+
+def test_slow_list_reads_apple_music_playlists_one_property_at_a_time(monkeypatch):
+    seq = Seq([(True, "")])
+    setrun(monkeypatch, seq)
+    asc._get_playlists_slow()
+    script = seq.calls[0]
+    assert "repeat with p in subscription playlists" in script
+    sub = script[script.index("repeat with p in subscription playlists") :]
+    assert sub.count("on error") == 4  # name, persistent ID, count, time each guarded
+
+
+def test_get_playlists_parses_apple_music_rows(monkeypatch):
+    seq = Seq([(True, "Mine|||A1|||false|||3|||9:00\nReplay 2025|||B2|||false|||100|||6:12:00\n")])
+    setrun(monkeypatch, seq)
+    ok, rows = asc.get_playlists()
+    assert ok and [r["name"] for r in rows] == ["Mine", "Replay 2025"]
+    assert rows[1]["track_count"] == 100 and rows[1]["smart"] is False
+
+
+def test_folder_tree_includes_apple_music_playlists(monkeypatch):
+    seq = Seq([(True, "")])
+    setrun(monkeypatch, seq)
+    asc.get_folder_tree()
+    assert "(every user playlist) & (every subscription playlist)" in seq.calls[0]
+
+
 def test_get_playlist_names_logic_error_falls_back_to_full_read(monkeypatch):
     seq = Seq(
         [
@@ -535,12 +604,12 @@ def test_get_playlist_tracks_bulk_clamps_limit(monkeypatch, limit, expected):
     script = recorder.calls[0]
 
     assert expected in script
-    assert (
-        "if maxTracks < startPos then return output" in script
-    ), "an empty page must return before the range"
-    assert (
-        "if maxTracks > trackCount then set maxTracks to trackCount" in script
-    ), "a range past the end of the playlist is an error, not a truncation"
+    assert "if maxTracks < startPos then return output" in script, (
+        "an empty page must return before the range"
+    )
+    assert "if maxTracks > trackCount then set maxTracks to trackCount" in script, (
+        "a range past the end of the playlist is an error, not a truncation"
+    )
 
 
 def _track_lines(start, count):
@@ -562,9 +631,9 @@ def test_get_playlist_tracks_bulk_offsets_the_range(monkeypatch):
     assert "set startPos to 10 + 1" in script
     assert "set maxTracks to 15" in script
     assert "tracks startPos thru maxTracks of targetPlaylist" in script
-    assert (
-        "if startPos > trackCount then return output" in script
-    ), "an offset past the end must return the total, not raise -1728"
+    assert "if startPos > trackCount then return output" in script, (
+        "an offset past the end must return the total, not raise -1728"
+    )
 
 
 def test_get_playlist_tracks_slow_offsets_the_range(monkeypatch):
@@ -2356,9 +2425,11 @@ def test_run_applescript_refuses_ui_verbs_without_flag(monkeypatch, script):
 def test_run_applescript_allows_music_scripts_at_level(monkeypatch):
     monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
     monkeypatch.setattr(
-        asc.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="ok", stderr="")
+        asc.subprocess,
+        "run",
+        lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="ok", stderr=""),
     )
-    script = 'tell application "System Events" to (exists (processes whose name is "Music"))'
+    script = 'tell application "System Events" to get name of every process'
     assert _real_run_applescript(script) == (True, "ok")
     assert _real_run_applescript('tell application "Music" to play') == (True, "ok")
 
@@ -2367,7 +2438,9 @@ def test_run_applescript_ui_verbs_allowed_with_flag(monkeypatch):
     monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
     monkeypatch.setenv("APPLEMUSIC_ALLOW_UI", "1")
     monkeypatch.setattr(
-        asc.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="ok", stderr="")
+        asc.subprocess,
+        "run",
+        lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="ok", stderr=""),
     )
     assert _real_run_applescript('tell application "System Events" to key code 53') == (True, "ok")
 
@@ -2431,3 +2504,44 @@ def test_move_to_folder_refuses_an_ambiguous_match(monkeypatch):
     setrun(monkeypatch, const(True, "ERROR:AMBIGUOUS_PL:2:Rock Classics; Rock Mix; "))
     ok, msg = asc.move_to_folder("Rock", "F")
     assert ok is False and "refusing to move" in msg and "Rock Classics" in msg
+
+
+def test_music_running_asks_pgrep_not_system_events(monkeypatch):
+    monkeypatch.setattr(asc.os, "getuid", lambda: 501, raising=False)
+    calls = []
+
+    def run(cmd, **k):
+        calls.append(cmd)
+        return types.SimpleNamespace(returncode=0, stdout="123\n", stderr="")
+
+    monkeypatch.setattr(asc.subprocess, "run", run)
+    assert asc._music_running() is True
+    assert calls == [["pgrep", "-x", "-U", "501", "Music"]]
+
+
+def test_music_running_false_and_errors(monkeypatch):
+    monkeypatch.setattr(asc.os, "getuid", lambda: 501, raising=False)
+    monkeypatch.setattr(
+        asc.subprocess, "run", lambda cmd, **k: types.SimpleNamespace(returncode=1, stdout="")
+    )
+    assert asc._music_running() is False
+
+    def boom(cmd, **k):
+        raise OSError("no pgrep")
+
+    monkeypatch.setattr(asc.subprocess, "run", boom)
+    assert asc._music_running() is False
+
+
+def test_now_playing_if_running_skips_when_music_is_closed(monkeypatch):
+    monkeypatch.setattr(asc, "_music_running", lambda: False)
+    monkeypatch.setattr(asc, "run_applescript", lambda *a, **k: pytest.fail("scripted"))
+    monkeypatch.setattr(asc, "get_current_track", lambda: pytest.fail("read Music"))
+    assert asc.now_playing_if_running() is None
+
+
+def test_no_script_asks_system_events_whether_music_runs():
+    import inspect
+
+    src = inspect.getsource(asc)
+    assert "processes whose name" not in src and "name of processes" not in src

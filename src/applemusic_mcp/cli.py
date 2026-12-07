@@ -228,13 +228,15 @@ def cmd_status(args):
     print("=" * 40)
     print(f"Config: {config_dir}")
     try:
-        from . import capabilities
+        from . import capabilities, macperms
 
         lvl = capabilities.current()
         ui_note = lvl.ui and lvl.explicit and lvl.name != "full"
         level = f"{lvl.name}{' + UI scripting' if ui_note else ''}"
+        perm_lines = macperms.report_lines(lvl, "your terminal")
     except ValueError as e:
         level = f"invalid ({e})"
+        perm_lines = []
     print(f"Permission level: {level} (each MCP client sets its own with `serve --level`)")
 
     data = developer_token_info()
@@ -288,6 +290,10 @@ def cmd_status(args):
             print("API: not configured (run `applemusic-mcp login`)")
     except Exception as e:
         print(f"API: error ({e})")
+    if perm_lines:
+        print()
+        print("\n".join(perm_lines))
+        print("Your MCP client has its own permissions: ask it for config(action='status').")
     return 0
 
 

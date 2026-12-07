@@ -8,6 +8,7 @@ Strategy:
 
 import csv
 import json
+import types
 import time
 from typing import Optional
 from unittest.mock import MagicMock, patch
@@ -341,6 +342,18 @@ class TestPlaylistMoveApi:
         result = server._playlist_move_api("My Playlist", "Summer")
         assert "Moved" in result
         assert "Summer" in result
+
+    def test_unable_to_set_parent_says_it_may_already_be_there(self, monkeypatch):
+        monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
+        monkeypatch.setattr(server.amp_api, "resolve_folder_id", lambda name: "f.folder1")
+        monkeypatch.setattr(
+            server.amp_api,
+            "move_playlist_to_folder",
+            lambda pid, fid: (False, 'status 500: {"detail":"Unable to set parent"}'),
+        )
+        result = server._playlist_move_api("Replay 2015", "Replay")
+        assert result.startswith("Error: Apple Music couldn't move 'Replay 2015'")
+        assert "may already be in 'Replay'" in result
 
     def test_move_to_folder_creates_folder(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
@@ -1039,6 +1052,124 @@ class TestPlaylistMoveToRoot:
         monkeypatch.setattr(server.asc, "move_to_root", lambda name: (False, "not supported"))
         result = server._playlist_move_to_root("My Playlist")
         assert "Error" in result
+
+
+class TestPlaylistMoveSubscription:
+    """Music.app scripting can't move Apple Music playlists such as Replay
+    (class subscription playlist); the web API can, by exact name."""
+
+    @pytest.fixture
+    def native(self, monkeypatch):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
+        monkeypatch.setattr(
+            server.asc, "is_subscription_playlist", lambda name: name == "Replay 2018"
+        )
+        moved = []
+        monkeypatch.setattr(
+            server.asc, "move_to_folder", lambda pl, folder: (moved.append(pl), (True, "Moved"))[1]
+        )
+        api = MagicMock(return_value="Moved 'Replay 2018' into folder 'Replay'")
+        monkeypatch.setattr(server, "_playlist_move_api", api)
+        return types.SimpleNamespace(api=api, moved=moved)
+
+    def test_apple_music_playlist_moves_over_the_api(self, native):
+        out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
+        native.api.assert_called_once_with("Replay 2018", "Replay", apple_music=True)
+        assert native.moved == []
+        assert out.startswith("Moved 'Replay 2018' into folder 'Replay'")
+
+    def test_own_playlist_with_a_similar_name_still_moves_natively(self, native):
+        server.playlist(action="move", playlist="Replay 2018 (copy)", folder="Replay")
+        native.api.assert_not_called()
+        assert native.moved == ["Replay 2018 (copy)"]
+
+    def test_nested_folder_says_apple_music_playlists_need_a_top_level_folder(self, native):
+        out = server.playlist(action="move", playlist="Replay 2018", folder="Music/Replay")
+        native.api.assert_not_called()
+        assert native.moved == []
+        assert out == (
+            "Error: 'Replay 2018' is an Apple Music playlist; it can only move into a "
+            "top-level folder, not 'Music/Replay'."
+        )
+
+    _NEEDS_SIGN_IN = (
+        "Error: 'Replay 2018' is an Apple Music playlist, which Music.app can't move. "
+        "Sign in with `applemusic-mcp login` (level api or higher) and it moves through "
+        "the API."
+    )
+
+    def test_without_sign_in_says_it_needs_the_sign_in(self, native, monkeypatch):
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
+        out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
+        native.api.assert_not_called()
+        assert native.moved == []
+        assert out == self._NEEDS_SIGN_IN
+
+    def test_music_level_says_it_needs_the_sign_in(self, native, monkeypatch):
+        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+        out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
+        native.api.assert_not_called()
+        assert native.moved == []
+        assert out == self._NEEDS_SIGN_IN
+
+    def test_own_playlist_without_sign_in_still_moves_natively(self, native, monkeypatch):
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
+        server.playlist(action="move", playlist="Mix", folder="Replay")
+        assert native.moved == ["Mix"]
+
+    def test_move_to_top_level_goes_over_the_api_never_recreates(self, native, monkeypatch):
+        monkeypatch.setattr(
+            server, "_playlist_move_to_root", lambda *a: pytest.fail("recreated the playlist")
+        )
+        server.playlist(action="move", playlist="Replay 2018", allow_duplicates=True)
+        native.api.assert_called_once_with("Replay 2018", "root", apple_music=True)
+
+    def test_api_move_of_an_apple_music_playlist_is_exact_name_only(self, monkeypatch):
+        monkeypatch.setattr(
+            server.amp_api,
+            "list_playlists",
+            lambda: [{"id": "p.1", "name": "Replay 2018 (copy)", "canEdit": False,
+                      "globalId": "pl.rp-1"}],
+        )
+        monkeypatch.setattr(
+            server.amp_api, "move_playlist_to_folder", lambda *a: pytest.fail("moved")
+        )
+        out = server._playlist_move_api("Replay 2018", "Replay", apple_music=True)
+        assert "not found" in out
+
+    def test_api_move_skips_your_own_playlist_with_the_same_name(self, monkeypatch):
+        monkeypatch.setattr(
+            server.amp_api,
+            "list_playlists",
+            lambda: [
+                {"id": "p.mine", "name": "Replay 2018", "canEdit": False, "globalId": "pl.u-1"},
+                {"id": "p.rp", "name": "Replay 2018", "canEdit": False, "globalId": "pl.rp-1"},
+            ],
+        )
+        monkeypatch.setattr(server.amp_api, "resolve_folder_id", lambda f: "f.1")
+        moved = []
+        monkeypatch.setattr(
+            server.amp_api,
+            "move_playlist_to_folder",
+            lambda pid, fid: (moved.append(pid), (True, "ok"))[1],
+        )
+        server._playlist_move_api("Replay 2018", "Replay", apple_music=True)
+        assert moved == ["p.rp"]
+
+    def test_api_move_refuses_two_apple_music_playlists_with_one_name(self, monkeypatch):
+        two = {"name": "Replay 2018", "canEdit": False, "globalId": "pl.rp-1"}
+        monkeypatch.setattr(
+            server.amp_api, "list_playlists", lambda: [{**two, "id": "a"}, {**two, "id": "b"}]
+        )
+        monkeypatch.setattr(
+            server.amp_api, "move_playlist_to_folder", lambda *a: pytest.fail("moved")
+        )
+        out = server._playlist_move_api("Replay 2018", "Replay", apple_music=True)
+        assert out == (
+            "Error: 2 Apple Music playlists are named 'Replay 2018'; rename one in "
+            "Music.app, then move it."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2310,6 +2441,7 @@ class TestPlaylistDispatcher:
     def test_action_move_native_to_folder(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server.asc, "is_subscription_playlist", lambda name: False)
         monkeypatch.setattr(server.asc, "move_to_folder", lambda pl, folder: (True, "Moved"))
         result = server.playlist(action="move", playlist="My PL", name="Summer")
         assert "Moved" in result
@@ -2317,12 +2449,14 @@ class TestPlaylistDispatcher:
     def test_action_move_native_no_folder_needs_confirm(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server.asc, "is_subscription_playlist", lambda name: False)
         result = server.playlist(action="move", playlist="My PL")
         assert "cannot move" in result.lower() or "allow_duplicates" in result
 
     def test_action_move_native_no_folder_with_confirm(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server.asc, "is_subscription_playlist", lambda name: False)
         monkeypatch.setattr(server.asc, "move_to_root", lambda name: (True, "Moved to root"))
         result = server.playlist(action="move", playlist="My PL", allow_duplicates=True)
         assert "root" in result.lower() or "Moved" in result

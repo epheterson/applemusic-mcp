@@ -40,6 +40,7 @@ What each engine can do, and the level that turns it on. `✓` supported, `✗` 
 |**Library search / browse**|✓|✓|—|
 |Genre search|✓|✗|—|
 |Recently played / added|✓|✓|—|
+|Apple Music Replay (every year, all-time)|Top songs, from Replay playlists you added|✓ (+ play counts, albums, artists)|—|
 |**Add catalog → library**|✓|✓|✓ (in-page POST)|
 |Remove from library|✓|✓|—|
 |Love / dislike|✓|✓|—|
@@ -130,7 +131,7 @@ applemusic-mcp login                 # web sign-in (macOS: Safari; Windows/Linux
 applemusic-mcp login --chrome        # use the Chrome web player on a Mac
 applemusic-mcp login --dev           # your own Apple developer token (.p8)
 applemusic-mcp logout                # sign out (switch accounts)
-applemusic-mcp status                # auth status and permission level
+applemusic-mcp status                # sign-in, permission level, macOS permissions
 applemusic-mcp reset --force         # wipe credentials (keeps your .p8 key file)
 applemusic-mcp reset --all --force   # full uninstall: also removes the .p8, profile, and cache
 ```
@@ -140,6 +141,10 @@ applemusic-mcp reset --all --force   # full uninstall: also removes the .p8, pro
 - **Playing catalog songs in Music.app needs `--allow-ui`, an unlocked screen and Accessibility permission.** It clicks Play inside the app. Songs already in your library don't need any of this. Or, at `--level web`, set `mode="safari"` to play in Safari instead.
 - **Safari playback needs one real click to start.** The first time you play in a freshly-opened or reloaded Safari tab, the browser requires a genuine click before it will start audio (a standard autoplay rule — we don't fake it). Click ▶ once in the Apple Music tab, then play/pause/next all work hands-free. If a play command reports the queue is ready but the track sits at 0:00, that's this — give the tab one click.
 - **Brand-new playlists take a moment** to be addable over the API (cloud propagation). Existing ones are immediate.
+- **Apple Music Replay works in every flow, with less detail in some.** Replay itself has to be on for your account ([music.apple.com/replay](https://music.apple.com/replay)).
+  - **Signed in** (`--level api` or higher): `library(action="replay")` reads every year and all-time straight from Apple, with play counts, minutes, and top albums and artists. `year="list"` shows each Replay playlist with its link and marks the ones in your library (JSON and CSV give `in_library` for each); `replay_action="add"` adds them (all, or one with `year=`).
+  - **Once added**, they work like your other playlists: `playback(action="play", playlist="Replay 2018")` plays one with no extra permissions, and, signed in, `playlist(action="move")` files it in a top-level folder through the API (Music.app scripting can't move them, so this needs `--level api` or higher; give the exact name).
+  - **Music.app only** (`--level music`, or not signed in): add the playlists yourself from **Replay: Your Top Music** on Music's Home page, and `library(action="replay")` reads them in rank order (top songs only, no play counts).
 - **If catalog actions start failing**, re-run `applemusic-mcp login`. A handful of user playlists silently revert AppleScript edits ([known Music.app bug](https://www.macscripter.net/t/add-current-track-from-apple-music-to-playlist/72058)); the server detects and surfaces the rollback.
 
 ## Star History

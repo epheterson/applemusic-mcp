@@ -51,6 +51,7 @@ from . import audit_log
 from . import __version__ as _pkg_version
 from . import paths
 from . import capabilities
+from . import macperms
 
 # Check if AppleScript is available (macOS only)
 APPLESCRIPT_AVAILABLE = asc.is_available()
@@ -1533,8 +1534,23 @@ def _folder_delete_api(name: str) -> str:
     return f"Error: {msg}"
 
 
-def _playlist_move_api(playlist: str, folder: str) -> str:
-    pid = amp_api.resolve_playlist_id(playlist, api_created_only=False)
+def _playlist_move_api(playlist: str, folder: str, apple_music: bool = False) -> str:
+    """Move over the web API. ``apple_music`` moves only the Apple Music
+    playlist (such as Replay) with exactly this name, never one of your own."""
+    if apple_music:
+        matches = [
+            p
+            for p in amp_api.list_playlists()
+            if amp_api._loose_eq(p["name"], playlist) and amp_api.playlist_kind(p) == "apple"
+        ]
+        if len(matches) > 1:
+            return (
+                f"Error: {len(matches)} Apple Music playlists are named '{playlist}'; "
+                "rename one in Music.app, then move it."
+            )
+        pid = matches[0]["id"] if matches else None
+    else:
+        pid = amp_api.resolve_playlist_id(playlist, api_created_only=False)
     if not pid:
         return _resolve_failure_msg(f"playlist {playlist!r} not found in your library")
     # Move to root when folder is empty/"root"; else into the folder (create it
@@ -1554,6 +1570,9 @@ def _playlist_move_api(playlist: str, folder: str) -> str:
             "move_playlist", {"playlist": playlist, "folder": folder, "via": "api"}
         )
         return f"Moved '{playlist}' into folder '{folder}'"
+    if "Unable to set parent" in msg:
+        # What Apple returns when the playlist is already in that folder.
+        return f"Error: Apple Music couldn't move '{playlist}'. It may already be in '{folder}'."
     return f"Error: {msg}"
 
 
@@ -5262,7 +5281,7 @@ def playlist(
     auto_add: Optional[bool] = None,
     replace: str = "",
 ) -> str:
-    """Playlist and folder operations. Actions: list, folders (macOS — show the folder tree; folders are NOT in `list`), tracks, search, create, add, copy, move, path (macOS), remove, delete, rename. (move/remove/delete/rename work on every OS — via Music.app on macOS, via the web API on Windows/Linux. Only folders/path are macOS-only.) To find a playlist by name, use action='list' with filter='alice' (loose name match) rather than action='search', which searches the TRACKS inside a given playlist and needs a playlist param. action='tracks' returns one page: limit (default 500; 0 = every track) caps the tracks returned, offset pages through longer playlists, and the text header shows 'start-end of total' with a note when more remain; filter (loose match on track name or artist) is applied across the whole playlist, then paged. Folders support slash-separated paths (e.g. 'Summer/Chill/Deep'). For action='add', `track` accepts a song NAME, a catalog song id (a numeric id like '1440857781' — pins the EXACT edition, avoiding name/album version mismatches), or a library id; set auto_add=True to find tracks not already in the user's library — this is required to add catalog songs the user doesn't own. Note: adding a not-yet-owned catalog track to a Music.app-made playlist is two-step — it's added to the library over the API, then attached locally once iCloud syncs it down (usually seconds). If the sync is slow it may return "added to your library — re-run to attach"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes to the foreground as a last-resort sync nudge — expected, not a glitch. To SWAP one track for another, use action='add' with `replace`=<the old track to remove>: it adds the new track, confirms it actually persisted, and only THEN removes the old one — so if the add silently reverts (a Music.app bug), the old track is kept rather than lost."""
+    """Playlist and folder operations. Actions: list, folders (macOS — show the folder tree; folders are NOT in `list`), tracks, search, create, add, copy, move, path (macOS), remove, delete, rename. (move/remove/delete/rename work on every OS — via Music.app on macOS, via the web API on Windows/Linux. Only folders/path are macOS-only.) To find a playlist by name, use action='list' with filter='alice' (loose name match) rather than action='search', which searches the TRACKS inside a given playlist and needs a playlist param. action='tracks' returns one page: limit (default 500; 0 = every track) caps the tracks returned, offset pages through longer playlists, and the text header shows 'start-end of total' with a note when more remain; filter (loose match on track name or artist) is applied across the whole playlist, then paged. Folders support slash-separated paths (e.g. 'Summer/Chill/Deep'). Apple Music playlists in the library, such as 'Replay 2025', work here like any playlist; for the Replay stats or to add the Replay playlists, use library(action='replay'). For action='add', `track` accepts a song NAME, a catalog song id (a numeric id like '1440857781' — pins the EXACT edition, avoiding name/album version mismatches), or a library id; set auto_add=True to find tracks not already in the user's library — this is required to add catalog songs the user doesn't own. Note: adding a not-yet-owned catalog track to a Music.app-made playlist is two-step — it's added to the library over the API, then attached locally once iCloud syncs it down (usually seconds). If the sync is slow it may return "added to your library — re-run to attach"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes to the foreground as a last-resort sync nudge — expected, not a glitch. To SWAP one track for another, use action='add' with `replace`=<the old track to remove>: it adds the new track, confirms it actually persisted, and only THEN removes the old one — so if the add silently reverts (a Music.app bug), the old track is kept rather than lost."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "list":
@@ -5382,6 +5401,24 @@ def playlist(
             return _label_write(_playlist_move_api(playlist, folder_target or "root"), rail)
         if err := _macos_only("move"):
             return err
+        if asc.is_subscription_playlist(playlist):
+            # Music.app scripting can't move Apple Music playlists such as
+            # Replay (subscription playlists), and recreating one would lose
+            # it; the web API moves them. Exact name only, so a partial name
+            # never moves one of these by accident.
+            if not (capabilities.current().network and _can_use_library_api()):
+                return (
+                    f"Error: '{playlist}' is an Apple Music playlist, which Music.app can't "
+                    "move. Sign in with `applemusic-mcp login` (level api or higher) and it "
+                    "moves through the API."
+                )
+            if "/" in (folder_target or ""):
+                return (
+                    f"Error: '{playlist}' is an Apple Music playlist; it can only move into "
+                    f"a top-level folder, not '{folder_target}'."
+                )
+            target = folder_target or "root"
+            return _label_write(_playlist_move_api(playlist, target, apple_music=True), "web")
         if not folder_target:
             if allow_duplicates:
                 # User explicitly confirmed — recreate at root
@@ -5434,8 +5471,10 @@ def library(
     # rate params
     rate_action: str = "",
     stars: int = 0,
+    year: str = "",
+    replay_action: str = "",
 ) -> str:
-    """Your library. Actions: search, add, recently_played, recently_added, replay, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay' reads the user's ranked top songs for the latest eligible year via the Apple Music API (requires sign-in and level api or higher); use limit and offset to page, or limit=0 for all songs. action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (developer token — generated or harvested — plus a media-user-token from `signin`); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app)."""
+    """Your library. Actions: search, add, recently_played, recently_added, replay, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). Signed in, it reads Apple directly and each year includes its Replay playlist's id; without the sign-in or at the music level it reads the "Replay YYYY" and "Replay All Time" playlists the user added to Music.app (top songs only, no play counts). replay_action='add' instead adds the Replay playlists to the library (year='' every one, or one year/'all-time'), skipping ones already there; it needs the sign-in. The Replay playlists then work like any playlist in the playlist tool. action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (developer token — generated or harvested — plus a media-user-token from `signin`); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app)."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "search":
@@ -5449,7 +5488,12 @@ def library(
     elif action == "recently_played":
         return _library_recently_played(limit, format, export, full)
     elif action == "replay":
-        return _library_replay(limit, offset, format, export, full)
+        sub = (replay_action or "recap").strip().lower()
+        if sub == "recap":
+            return _library_replay_recap(year, types, limit, offset, format, export, full)
+        if sub == "add":
+            return _library_replay_add(year)
+        return f"Error: replay_action must be recap (default) or add (got {replay_action!r})"
     elif action == "recently_added":
         return _library_recently_added(limit, format, export, full)
     elif action == "browse":
@@ -5909,117 +5953,439 @@ def _library_recently_played(
         return str(e)
 
 
-def _library_replay(limit: int, offset: int, format: str, export: str, full: bool) -> str:
-    """Read ranked Replay songs for the most recent eligible year."""
-    capabilities.require("network", "Apple Music Replay")
+_REPLAY_KINDS = ("songs", "albums", "artists")
+_REPLAY_OFF_MSG = (
+    "Apple Music Replay has nothing for this account yet. Replay needs to be on "
+    "(music.apple.com/replay) and builds up as you listen."
+)
+
+
+def _replay_kinds(types: str) -> tuple[list[str], str | None]:
+    """Parse ``types`` for the Replay recap: songs (default), albums, artists, all."""
+    raw = [t.strip().lower() for t in (types or "songs").split(",") if t.strip()]
+    if "all" in raw:
+        return list(_REPLAY_KINDS), None
+    kinds = []
+    for t in raw:
+        t = {"song": "songs", "album": "albums", "artist": "artists"}.get(t, t)
+        if t not in _REPLAY_KINDS:
+            return [], f"Error: types must be songs, albums, artists or all (got {t!r})"
+        if t not in kinds:
+            kinds.append(t)
+    return kinds or ["songs"], None
+
+
+def _replay_pick_period(periods: list[dict], year: str) -> tuple[dict | None, str | None]:
+    """Resolve ``year`` ("" = latest year, "all-time", or "2018") to a period."""
+    y = (year or "").strip().lower().replace("_", "-").replace(" ", "-")
+    years = [p for p in periods if p["period"] == "year"]
+    available = ", ".join(str(p["year"]) for p in years)
+    if y in ("all-time", "alltime", "all"):
+        match = next((p for p in periods if p["period"] == "all-time"), None)
+        return (match, None) if match else (None, f"Error: no all-time Replay. Years: {available}")
+    if not y or y == "latest":
+        return (years[0], None) if years else (periods[0], None)
+    match = next((p for p in years if str(p["year"]) == y), None)
+    if match:
+        return match, None
+    return None, f"Error: no Replay for {year}. Available: all-time, {available}"
+
+
+def _replay_row(kind: str, entry: dict, rank: int, label: str, full: bool) -> dict:
+    """One ranked Replay entry as an output row."""
+    attrs = entry.get("attributes") or {}
+    rel = next(iter((entry.get("relationships") or {}).values()), {}) or {}
+    item = (rel.get("data") or [{}])[0] or {}
+    item_attrs = item.get("attributes") or {}
+    stats = {
+        "rank": rank,
+        "plays": attrs.get("playCount"),
+        "minutes": attrs.get("listenTimeInMinutes"),
+        "replay": label,
+    }
+    if kind == "songs":
+        if item_attrs:
+            row = extract_track_data(item, full)
+        else:
+            # Apple sent no song details: never route a placeholder through
+            # extract_track_data, which caches it under the real ID as clean.
+            row = {
+                "name": "Unavailable song",
+                "duration": "",
+                "artist": "",
+                "album": "",
+                "year": "",
+                "genre": "",
+                "explicit": "Unknown",
+                "id": item.get("id", ""),
+            }
+    else:
+        row = {
+            "name": item_attrs.get("name") or f"Unavailable {kind[:-1]}",
+            "artist": item_attrs.get("artistName", ""),
+            "id": item.get("id", ""),
+        }
+        if kind == "artists":
+            row.pop("artist")
+    row.update({k: v for k, v in stats.items() if v is not None})
+    return row
+
+
+def _replay_text_line(kind: str, row: dict) -> str:
+    who = f" - {row['artist']}" if row.get("artist") else ""
+    stats = [f"{row['plays']} plays"] if row.get("plays") is not None else []
+    if row.get("minutes") is not None:
+        stats.append(f"{row['minutes']} min")
+    tail = f" ({', '.join(stats)})" if stats else ""
+    return f"{row['rank']}. {row['name']}{who}{tail} {row.get('id', '')}".rstrip()
+
+
+_REPLAY_SIGN_IN = (
+    "sign in with `applemusic-mcp login` to read every year, play counts, and top "
+    "albums and artists straight from Apple"
+)
+_REPLAY_LOCAL_RE = re.compile(r"Replay (\d{4}|All Time)")
+
+
+def _replay_from_music_app() -> bool:
+    """Read Replay from the "Replay YYYY" playlists in Music.app: at the music
+    level, or on a Mac with no Apple Music sign-in."""
+    if not capabilities.current().network:
+        return True
+    return APPLESCRIPT_AVAILABLE and not _can_use_library_api()
+
+
+def _library_replay_recap(
+    year: str, types: str, limit: int, offset: int, format: str, export: str, full: bool
+) -> str:
+    """Apple Music Replay: a year's (or all-time) top songs, albums and artists."""
     if limit < 0 or offset < 0:
         return "Error: limit and offset must be 0 or greater"
-
+    kinds, err = _replay_kinds(types)
+    if err:
+        return err
+    if _replay_from_music_app():
+        return _library_replay_recap_music_app(year, kinds, limit, offset, format, export, full)
     try:
-        headers = get_headers()
-        response = requests.get(
-            f"{BASE_URL}/me/music-summaries",
-            headers=headers,
-            params={"filter[year]": "latest", "views": "top-songs"},
-            timeout=REQUEST_TIMEOUT,
-            allow_redirects=False,
-        )
-        response.raise_for_status()
-        summaries = response.json().get("data", [])
-        if not summaries:
-            return "No eligible Apple Music Replay year found"
-
-        summary = summaries[0]
-        replay_year = summary["attributes"]["year"]
-        replay_songs = _replay_song_summaries(summary.get("views", {}).get("top-songs", {}), headers)
-        if not replay_songs:
-            return f"No Apple Music Replay songs found for {replay_year}"
-
-        page, total, error = _apply_pagination(replay_songs, limit, offset)
-        if error:
-            return error
-        song_ids = [
-            (entry.get("relationships", {}).get("song", {}).get("data") or [{}])[0].get("id", "")
-            for entry in page
-        ]
-        catalog = _replay_catalog_songs(song_ids, headers)
-        tracks = []
-        for rank, song_id in enumerate(song_ids, start=offset + 1):
-            song = catalog.get(song_id, {"id": song_id, "attributes": {"name": "Unavailable song"}})
-            track = extract_track_data(song, full)
-            track.update(rank=rank, replay_year=replay_year)
-            tracks.append(track)
-        result = format_output(
-            tracks,
-            format,
-            export,
-            full,
-            f"replay_{replay_year}",
-            total_count=total,
-            offset=offset,
-            extra_fields=("rank", "replay_year"),
-        )
-        if format == "text":
-            result = f"Apple Music Replay {replay_year}\n\n{result}"
-        return result + _more_items_hint(format, len(tracks), offset, total)
-    except requests.exceptions.RequestException as e:
-        return _api_error(e)
+        periods = amp_api.replay_periods()
+        if not periods:
+            return _REPLAY_OFF_MSG
+        if (year or "").strip().lower() == "list":
+            return _replay_list(periods, format)
+        period, err = _replay_pick_period(periods, year)
+        if err:
+            return err
+        summary = amp_api.replay_summary(period["id"], kinds)
+        if summary is None:
+            return f"Error: Apple Music has no Replay for {period['name']}"
+    except amp_api.ReplayError as e:
+        return _replay_error(e)
     except (FileNotFoundError, ValueError) as e:
         return str(e)
 
+    label = period["name"]
+    attrs = summary["attributes"]
+    playlist = summary["playlist"] or {}
+    sections: dict[str, list[dict]] = {}
+    totals: dict[str, int] = {}
+    for kind in kinds:
+        entries = summary["views"].get(kind, [])
+        page, total, perr = _apply_pagination(entries, limit, offset)
+        if perr and len(kinds) == 1:
+            return f"Error: {perr}"
+        totals[kind] = total
+        sections[kind] = [
+            _replay_row(kind, e, rank, label, full) for rank, e in enumerate(page, start=offset + 1)
+        ]
 
-def _replay_song_summaries(view: dict, headers: dict) -> list[dict]:
-    """Follow Apple's relative top-songs cursors in ranking order."""
-    songs = list(view.get("data", []))
-    cursor = view.get("next")
-    seen = set()
-    while cursor:
-        if not cursor.startswith("/v1/me/music-summaries") or cursor in seen:
-            raise ValueError("Error: Apple Music returned an invalid Replay page cursor")
-        seen.add(cursor)
-        response = requests.get(
-            BASE_URL.removesuffix("/v1") + cursor,
-            headers=headers,
-            timeout=REQUEST_TIMEOUT,
-            allow_redirects=False,
+    if not any(totals.values()):
+        return f"Apple Music Replay {label} has no top {' or '.join(kinds)} yet."
+
+    facts = []
+    for key, noun in (
+        ("listenTimeInMinutes", "minutes"),
+        ("uniqueSongCount", "songs"),
+        ("uniqueArtistCount", "artists"),
+    ):
+        if isinstance(attrs.get(key), int):
+            facts.append(f"{attrs[key]:,} {noun}")
+    header = [f"Apple Music Replay {label}" + (f": {', '.join(facts)}" if facts else "")]
+    if playlist.get("id"):
+        name = (playlist.get("attributes") or {}).get("name") or f"Replay {label}"
+        header.append(f"Playlist: {name} ({playlist['id']})")
+    head = {
+        "replay": label,
+        "playlist_id": playlist.get("id"),
+        "minutes": attrs.get("listenTimeInMinutes"),
+    }
+    return _replay_output(label, head, header, sections, totals, offset, format, export, full)
+
+
+def _replay_ids_in_library() -> set[str] | None:
+    """Catalog ids (pl.rp-...) of the Replay playlists in the library, matched by
+    identity through the API, so a user playlist with the same name never
+    counts and Music.app is never opened. None when the library can't be read."""
+    try:
+        ids = {p.get("globalId") for p in amp_api.list_playlists() if p.get("globalId")}
+    except Exception:
+        return None
+    return ids or None  # list_playlists returns [] when the read fails
+
+
+def _replay_list(periods: list[dict], format: str) -> str:
+    """Every Replay period with its playlist and whether it's in the library."""
+    have = _replay_ids_in_library()
+    storefront = get_storefront()
+    rows = []
+    for p in periods:
+        name = p.get("playlist_name") or f"Replay {p['name']}"
+        pid = p.get("playlist_id")
+        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+        url = f"https://music.apple.com/{storefront}/playlist/{slug}/{pid}" if pid else None
+        rows.append(
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "year": p["year"],
+                "playlist_id": pid,
+                "playlist_name": name,
+                "url": url,
+                "in_library": None if have is None else pid in have,
+            }
         )
-        response.raise_for_status()
-        page = response.json()
-        songs.extend(page.get("data", []))
-        cursor = page.get("next")
-    return songs
+    if format == "json":
+        return json.dumps(rows)
+    if format == "csv":
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=list(rows[0]) if rows else ["id"])
+        writer.writeheader()
+        writer.writerows(rows)
+        return buf.getvalue()
+    if format == "none":
+        return ""
+    lines = ["Apple Music Replay:"]
+    for r in rows:
+        line = f"{r['name']}: {r['playlist_name']}"
+        if r["url"]:
+            line += f" {r['url']}"
+        if r["in_library"]:
+            line += " (in your library)"
+        lines.append(line)
+    if have is None:
+        lines.append("Couldn't check which are in your library.")
+    add = "library(action='replay', replay_action='add', year=...)"
+    # Playing by name in Music.app needs only the Music permission; a link
+    # needs UI scripting in Music.app or the web player.
+    example = next((r["playlist_name"] for r in rows if r["in_library"]), None)
+    if not APPLESCRIPT_AVAILABLE:
+        lines.append(f"Play one with playback(action='play', url=...), or add it with {add}.")
+    elif example:
+        lines.append(
+            f"Play one in your library with playback(action='play', playlist='{example}'). "
+            f"Add others with {add}, or play a link with playback(action='play', url=...)."
+        )
+    else:
+        lines.append(
+            f"Add one with {add}, then play it by name, or play a link with "
+            "playback(action='play', url=...)."
+        )
+    return "\n".join(lines)
 
 
-def _replay_catalog_songs(song_ids: list[str], headers: dict) -> dict[str, dict]:
-    """Batch-resolve Replay's song IDs in the signed-in user's storefront."""
-    ids = list(dict.fromkeys(song_id for song_id in song_ids if song_id))
-    if not ids:
-        return {}
-    response = requests.get(
-        f"{BASE_URL}/me/storefront",
-        headers=headers,
-        timeout=REQUEST_TIMEOUT,
-        allow_redirects=False,
+def _replay_error(e: "amp_api.ReplayError") -> str:
+    if e.status in (401, 403):
+        return _SESSION_EXPIRED_MSG
+    if e.status == 429:
+        return _SESSION_THROTTLED_MSG
+    return f"Error reading Apple Music Replay: {e}"
+
+
+def _library_replay_add(year: str) -> str:
+    """Add Replay playlists to the library, so Music.app (and playlist actions)
+    see them. year='' adds every period; otherwise one, as in the recap."""
+    if _replay_from_music_app():
+        return (
+            "Adding Replay playlists for you needs the Apple Music sign-in. In Music, open "
+            "Home, scroll to Replay: Your Top Music, open each one and click Add. Or "
+            f"{_REPLAY_SIGN_IN}."
+        )
+    try:
+        periods = amp_api.replay_periods()
+    except amp_api.ReplayError as e:
+        return _replay_error(e)
+    except (FileNotFoundError, ValueError) as e:
+        return str(e)
+    if not periods:
+        return _REPLAY_OFF_MSG
+    targets = periods
+    if (year or "").strip():
+        period, err = _replay_pick_period(periods, year)
+        if err:
+            return err
+        targets = [period]
+    targets = [p for p in targets if p.get("playlist_id")]
+    if not targets:
+        return "Error: Apple Music sent no Replay playlist to add."
+    have = _replay_ids_in_library() or set()
+    already = [p.get("playlist_name") or p["name"] for p in targets if p["playlist_id"] in have]
+    new = [p for p in targets if p["playlist_id"] not in have]
+    if not new:
+        verb = "is" if len(already) == 1 else "are"
+        return f"{', '.join(already)} {verb} already in your library."
+    try:
+        response = requests.post(
+            f"{BASE_URL}/me/library",
+            headers=get_headers(),
+            params={"ids[playlists]": ",".join(p["playlist_id"] for p in new)},
+            timeout=REQUEST_TIMEOUT,
+        )
+    except requests.exceptions.RequestException as e:
+        return f"Error adding Replay playlists: {e}"
+    if response.status_code in (401, 403):
+        return (
+            f"Error adding Replay playlists: not authorized ({response.status_code}). "
+            "Run `applemusic-mcp login` again."
+        )
+    if response.status_code not in (200, 201, 202, 204):
+        return f"Error adding Replay playlists: Apple Music returned {response.status_code}"
+    added = ", ".join(p.get("playlist_name") or p["name"] for p in new)
+    out = f"Added to your library: {added}."
+    if already:
+        out += f" Already there: {', '.join(already)}."
+    return out
+
+
+def _library_replay_recap_music_app(
+    year: str, kinds: list[str], limit: int, offset: int, format: str, export: str, full: bool
+) -> str:
+    """Replay from the "Replay YYYY" playlists the user added to Music.app.
+
+    Apple orders a Replay playlist by plays, so its track order is the ranking.
+    Music.app can't read the Home page's Replay shelf, only playlists the user
+    added, and has no Replay play counts or album and artist rankings; those
+    need the sign-in."""
+    if not APPLESCRIPT_AVAILABLE:
+        return "Error: Apple Music Replay needs Music.app (macOS) or the Apple Music sign-in."
+    if "songs" not in kinds:
+        return f"Error: Music.app has only the Replay songs playlists; {_REPLAY_SIGN_IN}."
+    y = (year or "").strip().lower()
+    all_time = y.replace("_", "-").replace(" ", "-") in ("all-time", "alltime", "all")
+    ok, names = asc.get_playlist_names_starting_with("Replay ")
+    if not ok:
+        return f"Error: {names}"
+    found = {m.group(1) for n in names if (m := _REPLAY_LOCAL_RE.fullmatch(n))}
+    years = sorted((v for v in found if v.isdigit()), reverse=True)
+    periods = (["All Time"] if "All Time" in found else []) + years
+    if not periods:
+        return (
+            "No Replay playlists in your Music library. Add them in Music from Replay: Your "
+            "Top Music on the Home page (or music.apple.com/replay), or "
+            f"{_REPLAY_SIGN_IN} and library(action='replay', replay_action='add') adds them for you."
+        )
+    available = ", ".join(periods)
+    if y == "list":
+        if format == "json":
+            return json.dumps(
+                [{"name": n, "year": int(n) if n.isdigit() else None} for n in periods]
+            )
+        return f"Replay playlists in Music.app: {available}"
+    if all_time:
+        label = "All Time"
+    elif not y or y == "latest":
+        label = years[0] if years else "All Time"
+    else:
+        label = y
+    if label not in periods:
+        return (
+            f"Error: no Replay {'All Time' if all_time else year} playlist in Music.app. "
+            f"Available: {available}. Add it in Music from Replay: Your Top Music on the "
+            f"Home page, or {_REPLAY_SIGN_IN} and library(action='replay', replay_action='add') adds it."
+        )
+    playlist = f"Replay {label}"
+    ok, tracks, total = asc.get_playlist_tracks_page(playlist, offset, limit or asc.ALL_TRACKS)
+    if not ok:
+        return f"Error: {tracks}"
+    rows = [{**t, "rank": rank, "replay": label} for rank, t in enumerate(tracks, start=offset + 1)]
+    header = [f"Apple Music Replay {label}, from your {playlist} playlist in Music.app"]
+    head = {"replay": label, "source": "Music.app", "playlist": playlist}
+    if len(kinds) > 1:
+        head["needs_sign_in"] = [k for k in kinds if k != "songs"]
+    out = _replay_output(
+        label, head, header, {"songs": rows}, {"songs": total}, offset, format, export, full
     )
-    response.raise_for_status()
-    storefronts = response.json().get("data", [])
-    if not storefronts:
-        raise ValueError("Error: Apple Music did not return the signed-in user's storefront")
-    storefront = storefronts[0]["id"]
+    if len(kinds) > 1 and format not in ("json", "csv", "none"):
+        out += "\n\nTop albums and artists need the Apple Music sign-in (`applemusic-mcp login`)."
+    return out
 
-    catalog_headers = {key: headers[key] for key in ("Authorization", "Origin")}
-    songs = {}
-    for start in range(0, len(ids), 300):
-        response = requests.get(
-            f"{BASE_URL}/catalog/{storefront}/songs",
-            headers=catalog_headers,
-            params={"ids": ",".join(ids[start : start + 300])},
-            timeout=REQUEST_TIMEOUT,
-            allow_redirects=False,
+
+def _replay_output(
+    label: str,
+    head: dict,
+    header: list[str],
+    sections: dict[str, list[dict]],
+    totals: dict[str, int],
+    offset: int,
+    format: str,
+    export: str,
+    full: bool,
+) -> str:
+    """Render Replay recap sections as text, JSON or CSV, plus any export files."""
+    extra = ("rank", "plays", "minutes", "replay")
+    exported = []
+    if export in ("csv", "json"):
+        for kind, rows in sections.items():
+            if rows:
+                exported.append(
+                    format_output(
+                        rows,
+                        "none",
+                        export,
+                        full,
+                        f"replay_{label.replace(' ', '_').lower()}_{kind}",
+                        extra_fields=extra,
+                    )
+                )
+
+    if format == "json":
+        payload = dict(head)
+        for kind, rows in sections.items():
+            payload[kind] = json.loads(
+                format_output(rows, "json", "none", full, extra_fields=extra) if rows else "[]"
+            )
+            payload[f"{kind}_total"] = totals[kind]
+        body = json.dumps(payload, indent=2)
+    elif format == "csv" and len(sections) > 1:
+        # Several lists: one table with a kind column, not stacked tables.
+        buf = io.StringIO()
+        cols = ["kind", "rank", "name", "artist", "id", "plays", "minutes", "replay"]
+        writer = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+        writer.writeheader()
+        for kind, rows in sections.items():
+            writer.writerows({**r, "kind": kind} for r in rows)
+        body = buf.getvalue().rstrip("\r\n")
+    elif format == "csv":
+        body = "\n".join(
+            format_output(rows, "csv", "none", full, extra_fields=extra)
+            for rows in sections.values()
+            if rows
         )
-        response.raise_for_status()
-        songs.update({song["id"]: song for song in response.json().get("data", [])})
-    return songs
+    elif format == "none":
+        body = ""
+    else:
+        lines = list(header)
+        for kind, rows in sections.items():
+            shown = (
+                f"{offset + 1}-{offset + len(rows)} of {totals[kind]}"
+                if rows
+                else f"0 of {totals[kind]}"
+            )
+            lines.append(f"\nTop {kind} ({shown})")
+            lines.extend(_replay_text_line(kind, r) for r in rows)
+            lines.append(
+                _more_items_hint(format, len(rows), offset, totals[kind], noun=kind).strip()
+            )
+        body = "\n".join(line for line in lines if line)
+    return "\n".join(part for part in [body, *exported] if part)
 
 
 # ============ CATALOG SEARCH ============
@@ -8852,7 +9218,9 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
         # Show the engines `mode` resolves to, so the user can see what auto picks
         # (e.g. playback=native, queue=safari on macOS) and where playback will land.
         engines = f"Engines: playback={_playback_engine()}, queue={_queue_engine()}"
-        return f"{body}\nMode: {mode}\n{engines}\nWrites: {write_rail}\n\n{nxt}"
+        perms = "\n".join(macperms.report_lines(capabilities.current(), "your MCP client app"))
+        perms = f"\n{perms}\n" if perms else ""
+        return f"{body}\nMode: {mode}\n{engines}\nWrites: {write_rail}\n{perms}\n{nxt}"
 
     if action in ("signin", "login"):
         if not capabilities.current().web:

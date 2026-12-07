@@ -15,6 +15,7 @@ Security Notes:
     - The osascript binary location is verified via shutil.which() before use.
 """
 
+import os
 import re
 import subprocess
 from urllib.parse import urlparse
@@ -113,8 +114,9 @@ def _name_contains_clause(track_name: str) -> str:
 def _find_playlist_applescript(safe_name: str) -> str:
     """Generate AppleScript code to find a playlist by name.
 
-    Tries user playlists first (exact, then partial match), then falls
-    back to folder playlists (exact, then partial match).
+    Tries an exact user playlist, then an exact Apple Music (subscription)
+    playlist such as Replay, then a partial user playlist, then folder
+    playlists (exact, then partial match).
 
     Args:
         safe_name: Already-escaped playlist name
@@ -127,6 +129,11 @@ def _find_playlist_applescript(safe_name: str) -> str:
             -- Try exact match on user playlists
             set targetPlaylist to first user playlist whose name is "{safe_name}"
         on error
+          try
+            -- Exact match on Apple Music playlists in the library (Replay and
+            -- other subscription playlists) beats a partial match on the user's
+            set targetPlaylist to first subscription playlist whose name is "{safe_name}"
+          on error
             try
                 -- Partial match on user playlists
                 set targetPlaylist to first user playlist whose name contains "{safe_name}"
@@ -143,6 +150,7 @@ def _find_playlist_applescript(safe_name: str) -> str:
                     end try
                 end try
             end try
+          end try
         end try"""
 
 
@@ -523,17 +531,29 @@ def get_current_track() -> tuple[bool, dict]:
     return True, track_info
 
 
+def _music_running() -> bool:
+    """Whether Music.app is running, without launching it. A process lookup
+    needs no permission; asking System Events would need Automation access to
+    System Events, which only UI scripting should require."""
+    try:
+        r = subprocess.run(
+            ["pgrep", "-x", "-U", str(os.getuid()), "Music"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return r.returncode == 0
+
+
 def now_playing_if_running() -> Optional[dict]:
-    """Native now-playing, but ONLY if Music.app is already running — checked via
-    System Events so this never launches the app just to peek. Returns a dict
+    """Native now-playing, but ONLY if Music.app is already running — checked by
+    process name so this never launches the app just to peek. Returns a dict
     ({state, name, artist, album, ...}) when Music is up, or None when it isn't
     running / nothing is playing / the read fails. Used to surface a web/native
     engine split without side effects."""
-    # `running of application "Music"` would launch it; System Events does not.
-    ok, out = run_applescript(
-        'tell application "System Events" to (exists (processes whose name is "Music"))'
-    )
-    if not ok or out.strip().lower() != "true":
+    if not _music_running():
         return None
     ok, info = get_current_track()
     if not ok or not isinstance(info, dict):
@@ -679,6 +699,54 @@ def seek(position: float) -> tuple[bool, str]:
 # =============================================================================
 
 
+# Apple Music playlists the user added (Replay and other subscription
+# playlists) are not in `every user playlist`. Same row format; never smart.
+# No try around the collection read: if it fails, the bulk script fails and
+# get_playlists falls back to the slow path, rather than dropping them all.
+_SUBSCRIPTION_ROWS = """
+        repeat with r in (properties of every subscription playlist)
+            set pName to name of r
+            try
+                set pCount to count of tracks of subscription playlist id (id of r)
+            on error
+                set pCount to 0
+            end try
+            if pName is not "" then
+                set pRow to pName & "|||" & (persistent ID of r) & "|||false"
+                set output to output & pRow & "|||" & pCount & "|||" & (time of r) & "\\n"
+            end if
+        end repeat"""
+
+# The slow path's version: every property guarded, so one playlist that can't
+# answer (-1728 mid-sync) costs only its own fields, as for user playlists.
+_SUBSCRIPTION_ROWS_SLOW = """
+        repeat with p in subscription playlists
+            try
+                set pName to name of p
+            on error
+                set pName to ""
+            end try
+            try
+                set pId to persistent ID of p
+            on error
+                set pId to ""
+            end try
+            try
+                set pCount to count of tracks of p
+            on error
+                set pCount to 0
+            end try
+            try
+                set pTime to time of p
+            on error
+                set pTime to "0:00"
+            end try
+            if pName is not "" then
+                set output to output & pName & "|||" & pId & "|||false|||" & pCount & "|||" & pTime & "\\n"
+            end if
+        end repeat"""
+
+
 def _get_playlists_bulk() -> tuple[bool, str]:
     """Read every user playlist's properties in one Apple Event (fast path).
 
@@ -689,7 +757,7 @@ def _get_playlists_bulk() -> tuple[bool, str]:
     which leaves the track count -- not a playlist property -- as the only
     per-playlist read, addressed by id so it cannot drift from its row.
     """
-    script = """
+    script = f"""
     tell application "Music"
         set allProps to properties of every user playlist
         set output to ""
@@ -705,6 +773,7 @@ def _get_playlists_bulk() -> tuple[bool, str]:
                 set output to output & pRow & "|||" & pCount & "|||" & (time of r) & "\\n"
             end if
         end repeat
+{_SUBSCRIPTION_ROWS}
         return output
     end tell
     """
@@ -717,7 +786,7 @@ def _get_playlists_slow() -> tuple[bool, str]:
     # say, its persistent ID (cloud playlists mid-sync raise -1728) must not
     # abort the whole listing. We still emit the row by name so it stays
     # addressable, just with whatever fields it would give up.
-    script = """
+    script = f"""
     tell application "Music"
         set output to ""
         repeat with p in user playlists
@@ -750,6 +819,7 @@ def _get_playlists_slow() -> tuple[bool, str]:
                 set output to output & pName & "|||" & pId & "|||" & pSmart & "|||" & pCount & "|||" & pTime & "\\n"
             end if
         end repeat
+{_SUBSCRIPTION_ROWS_SLOW}
         return output
     end tell
     """
@@ -814,6 +884,33 @@ def get_playlist_names() -> tuple[bool, list[str] | str]:
     if not success:
         return False, playlists
     return True, [p["name"] for p in playlists]
+
+
+def is_subscription_playlist(name: str) -> bool:
+    """Whether an Apple Music (subscription) playlist named exactly ``name`` is
+    in the library. Music.app scripting can't move these."""
+    safe = _escape_for_applescript(name)
+    ok, out = run_applescript(
+        f'tell application "Music" to return (count of (every subscription playlist '
+        f'whose name is "{safe}")) > 0'
+    )
+    return ok and out.strip() == "true"
+
+
+def get_playlist_names_starting_with(prefix: str) -> tuple[bool, list[str] | str]:
+    """Names of every playlist starting with ``prefix``, of any kind.
+
+    Unlike ``get_playlist_names`` this includes Apple Music (subscription)
+    playlists such as "Replay 2025", which ``every user playlist`` leaves out."""
+    script = f"""
+    tell application "Music" to set pNames to name of every playlist whose name starts with "{_escape_for_applescript(prefix)}"
+    set AppleScript's text item delimiters to linefeed
+    return pNames as text
+    """
+    success, output = run_applescript(script)
+    if not success:
+        return False, output
+    return True, [n for n in output.split("\n") if n]
 
 
 _BAD_LIMIT = "limit must be an integer"
@@ -1456,7 +1553,7 @@ def get_folder_tree() -> tuple[bool, str]:
     tell application "Music"
         set output to ""
         set allFolders to every folder playlist
-        set allPlaylists to every user playlist
+        set allPlaylists to (every user playlist) & (every subscription playlist)
 
         -- Build tree: for each folder, list its children
         repeat with f in allFolders
@@ -2801,20 +2898,16 @@ def _ensure_music_frontmost() -> None:
         subprocess.run(["open", "-a", "Music"], check=False, timeout=5)
     except (subprocess.TimeoutExpired, OSError):
         pass
-    # Cold launches can take 1-3s before Music is reachable via System Events.
+    # Cold launches can take 1-3s before the Music process exists.
     for _ in range(20):
         try:
             r = subprocess.run(
-                [
-                    "osascript",
-                    "-e",
-                    'tell application "System Events" to ' '(name of processes) contains "Music"',
-                ],
+                ["pgrep", "-x", "-U", str(os.getuid()), "Music"],
                 capture_output=True,
                 text=True,
                 timeout=2,
             )
-            if r.returncode == 0 and r.stdout.strip() == "true":
+            if r.returncode == 0:
                 break
         except (subprocess.TimeoutExpired, OSError):
             pass

@@ -24,6 +24,22 @@ def _reset_throttle_state():
 
 
 @pytest.fixture(autouse=True)
+def _no_real_macos_permission_reads(request, monkeypatch):
+    """status reads TCC and may start System Events: never on the dev Mac in a
+    unit test. test_macperms fakes what it needs itself."""
+    from applemusic_mcp import macperms
+
+    if request.module.__name__.endswith("test_macperms"):
+        return
+    if request.node.get_closest_marker("ui") or request.node.get_closest_marker("ui_live"):
+        return  # live gates read the real permissions
+
+    monkeypatch.setattr(macperms, "automation", lambda bundle_id: macperms.ALLOWED)
+    monkeypatch.setattr(macperms, "accessibility", lambda: True)
+    monkeypatch.setattr(macperms, "_start_hidden", lambda bundle_id: None)
+
+
+@pytest.fixture(autouse=True)
 def _block_external_network(request):
     """Hard guarantee: no test outside the explicit live gates (`ui` / `ui_live`)
     may open a real external socket. Apple's API is external, so this proves the
