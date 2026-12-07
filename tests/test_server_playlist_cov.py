@@ -1075,7 +1075,7 @@ class TestPlaylistMoveSubscription:
 
     def test_apple_music_playlist_moves_over_the_api(self, native):
         out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
-        native.api.assert_called_once_with("Replay 2018", "Replay", exact=True)
+        native.api.assert_called_once_with("Replay 2018", "Replay", apple_music=True)
         assert native.moved == []
         assert out.startswith("Moved 'Replay 2018' into folder 'Replay'")
 
@@ -1123,19 +1123,53 @@ class TestPlaylistMoveSubscription:
             server, "_playlist_move_to_root", lambda *a: pytest.fail("recreated the playlist")
         )
         server.playlist(action="move", playlist="Replay 2018", allow_duplicates=True)
-        native.api.assert_called_once_with("Replay 2018", "root", exact=True)
+        native.api.assert_called_once_with("Replay 2018", "root", apple_music=True)
 
     def test_api_move_of_an_apple_music_playlist_is_exact_name_only(self, monkeypatch):
         monkeypatch.setattr(
             server.amp_api,
-            "resolve_playlist",
-            lambda name, **k: {"id": "p.1", "name": "Replay 2018 (copy)"},
+            "list_playlists",
+            lambda: [{"id": "p.1", "name": "Replay 2018 (copy)", "canEdit": False,
+                      "globalId": "pl.rp-1"}],
         )
         monkeypatch.setattr(
             server.amp_api, "move_playlist_to_folder", lambda *a: pytest.fail("moved")
         )
-        out = server._playlist_move_api("Replay 2018", "Replay", exact=True)
+        out = server._playlist_move_api("Replay 2018", "Replay", apple_music=True)
         assert "not found" in out
+
+    def test_api_move_skips_your_own_playlist_with_the_same_name(self, monkeypatch):
+        monkeypatch.setattr(
+            server.amp_api,
+            "list_playlists",
+            lambda: [
+                {"id": "p.mine", "name": "Replay 2018", "canEdit": False, "globalId": "pl.u-1"},
+                {"id": "p.rp", "name": "Replay 2018", "canEdit": False, "globalId": "pl.rp-1"},
+            ],
+        )
+        monkeypatch.setattr(server.amp_api, "resolve_folder_id", lambda f: "f.1")
+        moved = []
+        monkeypatch.setattr(
+            server.amp_api,
+            "move_playlist_to_folder",
+            lambda pid, fid: (moved.append(pid), (True, "ok"))[1],
+        )
+        server._playlist_move_api("Replay 2018", "Replay", apple_music=True)
+        assert moved == ["p.rp"]
+
+    def test_api_move_refuses_two_apple_music_playlists_with_one_name(self, monkeypatch):
+        two = {"name": "Replay 2018", "canEdit": False, "globalId": "pl.rp-1"}
+        monkeypatch.setattr(
+            server.amp_api, "list_playlists", lambda: [{**two, "id": "a"}, {**two, "id": "b"}]
+        )
+        monkeypatch.setattr(
+            server.amp_api, "move_playlist_to_folder", lambda *a: pytest.fail("moved")
+        )
+        out = server._playlist_move_api("Replay 2018", "Replay", apple_music=True)
+        assert out == (
+            "Error: 2 Apple Music playlists are named 'Replay 2018'; rename one in "
+            "Music.app, then move it."
+        )
 
 
 # ---------------------------------------------------------------------------

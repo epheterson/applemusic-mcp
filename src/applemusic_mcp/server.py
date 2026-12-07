@@ -1534,11 +1534,21 @@ def _folder_delete_api(name: str) -> str:
     return f"Error: {msg}"
 
 
-def _playlist_move_api(playlist: str, folder: str, exact: bool = False) -> str:
-    """Move over the web API. ``exact`` refuses the resolver's substring match."""
-    if exact:
-        pl = amp_api.resolve_playlist(playlist, api_created_only=False)
-        pid = pl["id"] if pl and amp_api._loose_eq(pl["name"], playlist) else None
+def _playlist_move_api(playlist: str, folder: str, apple_music: bool = False) -> str:
+    """Move over the web API. ``apple_music`` moves only the Apple Music
+    playlist (such as Replay) with exactly this name, never one of your own."""
+    if apple_music:
+        matches = [
+            p
+            for p in amp_api.list_playlists()
+            if amp_api._loose_eq(p["name"], playlist) and amp_api.playlist_kind(p) == "apple"
+        ]
+        if len(matches) > 1:
+            return (
+                f"Error: {len(matches)} Apple Music playlists are named '{playlist}'; "
+                "rename one in Music.app, then move it."
+            )
+        pid = matches[0]["id"] if matches else None
     else:
         pid = amp_api.resolve_playlist_id(playlist, api_created_only=False)
     if not pid:
@@ -5408,7 +5418,7 @@ def playlist(
                     f"a top-level folder, not '{folder_target}'."
                 )
             target = folder_target or "root"
-            return _label_write(_playlist_move_api(playlist, target, exact=True), "web")
+            return _label_write(_playlist_move_api(playlist, target, apple_music=True), "web")
         if not folder_target:
             if allow_duplicates:
                 # User explicitly confirmed — recreate at root

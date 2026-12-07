@@ -1315,8 +1315,11 @@ class TestLibraryReplayRecap:
         }
         assert rows[2]["in_library"] is False
 
-    def test_year_list_off_macos_leaves_library_status_unknown(self, replay_api, monkeypatch):
+    def test_year_list_leaves_library_status_unknown_when_the_read_fails(
+        self, replay_api, monkeypatch
+    ):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+        monkeypatch.setattr(server.amp_api, "list_playlists", lambda: [])  # failed read
         replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
         rows = json.loads(server.library(action="replay", year="list", format="json"))
         assert rows[1]["in_library"] is None
