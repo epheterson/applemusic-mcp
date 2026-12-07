@@ -9,7 +9,8 @@ This plugin runs the [applemusic-mcp](https://github.com/epheterson/applemusic-m
 In Claude Code:
 
 ```
-/plugin install applemusic-mcp --marketplace epheterson/applemusic-mcp
+/plugin marketplace add epheterson/applemusic-mcp
+/plugin install applemusic-mcp@applemusic-mcp
 ```
 
 ## Setup
@@ -23,7 +24,7 @@ In Claude Code:
 - **Network:** only Apple: `music.apple.com`, `api.music.apple.com`, `amp-api.music.apple.com`, `js-cdn.music.apple.com` and `itunes.apple.com`. No telemetry, analytics or other services.
 - **Credentials:** your Apple Music user token, read from your own Safari or Chrome sign-in, or an Apple developer key you supply. Sent only to Apple.
 - **On your machine:** tokens in `~/.config/applemusic-mcp/` (owner-only permissions); a Chrome profile for web playback in `~/.applemusic-mcp/`; a track cache, exports and an audit log of playlist and library changes in `~/.cache/applemusic-mcp/`. `uvx applemusic-mcp logout` signs out.
-- **Changes it can make:** playlists and your library (add, remove, rename, delete), and playback. Each change is written to the audit log; a deleted playlist's track list is logged first, so it can be rebuilt by hand.
+- **Changes it can make:** playlists and your library (add, remove, rename, delete), and playback. Library and playlist changes are written to the audit log; on a Mac, a deleted playlist's size and first 20 tracks are logged first.
 
 ## License
 
