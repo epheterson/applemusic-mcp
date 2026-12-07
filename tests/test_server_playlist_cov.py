@@ -1200,6 +1200,21 @@ class TestPlaylistCreateInFolder:
         result = server._playlist_create_in_folder("My PL", "Summer/Chill")
         assert "Created" in result
 
+    def test_folder_failure_creates_no_playlist(self, monkeypatch):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(
+            server.asc, "create_folder_path", lambda path: (False, "AppleScript timed out")
+        )
+        created = []
+        monkeypatch.setattr(
+            server.asc,
+            "create_playlist",
+            lambda name, desc="": created.append(name) or (True, "PERSIST01"),
+        )
+        result = server._playlist_create_in_folder("My PL", "Summer")
+        assert result == "Error creating folder 'Summer': AppleScript timed out"
+        assert created == []
+
     def test_create_fails(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server.asc, "create_folder_path", lambda path: (True, "f.fld"))

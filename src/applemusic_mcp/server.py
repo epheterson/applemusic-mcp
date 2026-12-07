@@ -4186,8 +4186,9 @@ def _playlist_create_in_folder(name: str, folder: str, description: str = "") ->
             )
         return f"Created playlist '{name}' in folder '{folder}'"
 
-    # Find or create the folder; a failure here surfaces as the move's error below
-    asc.create_folder_path(folder)
+    folder_ok, folder_result = asc.create_folder_path(folder)
+    if not folder_ok:
+        return f"Error creating folder '{folder}': {folder_result}"
 
     # Create the playlist
     create_result = _playlist_create(name, description)
