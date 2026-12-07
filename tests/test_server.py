@@ -4689,17 +4689,19 @@ class TestPlaylistAddIdsRequireToken:
     def test_music_level_refuses_ids_and_albums_by_permission(self, track, album, monkeypatch):
         monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         mock_asc = MagicMock()
         mock_asc.get_playlist_names.return_value = (True, ["Test"])
         monkeypatch.setattr(server, "asc", mock_asc)
 
         def fail_loud():
-            raise AssertionError("get_headers() reached at the music level")
+            raise AssertionError("token or API access attempted at the music level")
 
+        monkeypatch.setattr(server, "_can_use_library_api", fail_loud)
         monkeypatch.setattr(server, "get_headers", fail_loud)
 
-        result = server._playlist_add(playlist="Test", track=track, album=album, artist="")
+        result = server._playlist_add(
+            playlist="Test", track=track, album=album, artist="", auto_add=False
+        )
 
         assert "isn't allowed at this server's permission level (music)" in result
         assert "API token" not in result

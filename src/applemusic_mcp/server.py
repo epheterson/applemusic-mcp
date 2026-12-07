@@ -4700,7 +4700,7 @@ def _playlist_add(
         if ids_list and not capabilities.current().network:
             errors.append(capabilities.denied_message("Adding by track ID", "api"))
             ids_list = []  # Skip the ID loop below
-        if ids_list and not _can_use_library_api():
+        elif ids_list and not _can_use_library_api():
             errors.append(
                 "Track IDs require an API token on macOS (resolving the ID's "
                 "catalog metadata uses the REST API). To add by ID without a "
@@ -4708,7 +4708,7 @@ def _playlist_add(
                 "token, run `applemusic-mcp login` (browser sign-in, no Apple "
                 "Developer account) or `applemusic-mcp login --dev`."
             )
-            ids_list = []  # Skip the ID loop below
+            ids_list = []
 
         if ids_list:
             headers = get_headers()
