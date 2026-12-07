@@ -21,9 +21,9 @@ In Claude Code:
 
 ## What it reads, sends and stores
 
-- **Network:** only Apple: `music.apple.com`, `api.music.apple.com`, `amp-api.music.apple.com`, `js-cdn.music.apple.com` and `itunes.apple.com`. No telemetry, analytics or other services.
+- **Network:** `uvx` downloads the pinned server from PyPI when it first runs. After that, only Apple: `music.apple.com`, `api.music.apple.com`, `amp-api.music.apple.com`, `js-cdn.music.apple.com` and `itunes.apple.com`. No telemetry, analytics or other services.
 - **Credentials:** your Apple Music user token, read from your own Safari or Chrome sign-in, or an Apple developer key you supply. Sent only to Apple.
-- **On your machine:** tokens in `~/.config/applemusic-mcp/` (owner-only permissions); a Chrome profile for web playback in `~/.applemusic-mcp/`; a track cache, exports and an audit log of playlist and library changes in `~/.cache/applemusic-mcp/`. `uvx applemusic-mcp logout` signs out.
+- **On your machine:** tokens in `~/.config/applemusic-mcp/` with owner-only permissions on macOS and Linux, and in the Windows Credential Locker on Windows; a Chrome profile for web playback in `~/.applemusic-mcp/`; a track cache, exports and an audit log of playlist and library changes in `~/.cache/applemusic-mcp/`. `uvx applemusic-mcp logout` signs out.
 - **Changes it can make:** playlists and your library (add, remove, rename, delete), and playback. Library and playlist changes are written to the audit log; on a Mac, a deleted playlist's size and first 20 tracks are logged first.
 
 ## License
