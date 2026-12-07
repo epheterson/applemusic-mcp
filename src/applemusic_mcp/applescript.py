@@ -914,11 +914,13 @@ def is_subscription_playlist(name: str) -> bool:
     """Whether an Apple Music (subscription) playlist named exactly ``name`` is
     in the library. Music.app scripting can't move these."""
     safe = _escape_for_applescript(name)
-    by = "persistent ID" if _PERSISTENT_ID_RE.match(name) else "name"
-    value = safe.upper() if by == "persistent ID" else safe
+    # A 16-hex input is tried as an ID and as a name, as the finders do.
+    test = f'name is "{safe}"'
+    if _PERSISTENT_ID_RE.match(name):
+        test = f'(persistent ID is "{safe.upper()}" or name is "{safe}")'
     ok, out = run_applescript(
         f'tell application "Music" to return (count of (every subscription playlist '
-        f'whose {by} is "{value}")) > 0'
+        f"whose {test})) > 0"
     )
     return ok and out.strip() == "true"
 

@@ -110,7 +110,7 @@ def test_server_resolve_treats_a_hex_name_that_is_no_id_as_a_name(monkeypatch):
 
 def test_subscription_check_and_name_lookup_by_id(rec):
     asc.is_subscription_playlist(PID.lower())
-    assert f'subscription playlist whose persistent ID is "{PID}"' in rec.calls[0]
+    assert f'(persistent ID is "{PID}" or name is "{PID.lower()}")' in rec.calls[0]
     rec.text = "Replay 2018"
     assert asc.playlist_name_by_id(PID) == "Replay 2018"
     assert asc.playlist_name_by_id("Replay 2018") is None
@@ -262,7 +262,17 @@ def test_chrome_hints_give_a_uvx_command_that_runs():
         for line in src.splitlines():
             if "uvx --with 'applemusic-mcp[browser]' applemusic-mcp" in line:
                 tail = line.split("applemusic-mcp[browser]' applemusic-mcp", 1)[1]
-                assert tail.lstrip(' `"').startswith(("serve", "login")) or tail.strip() in (
-                    '")',
-                    '")',
-                ), line
+                assert tail.lstrip(" `\"").startswith(("serve", "login")), line
+
+
+def test_delete_and_rename_by_id_log_the_real_name(monkeypatch):
+    logged = []
+    monkeypatch.setattr(server.audit_log, "log_action", lambda *a, **k: logged.append((a, k)))
+    monkeypatch.setattr(server.asc, "get_playlist_tracks_page", lambda *a: (True, [], 0))
+    monkeypatch.setattr(server.asc, "delete_playlist", lambda n: (True, "Deleted playlist: Mix"))
+    server._playlist_delete(PID)
+    monkeypatch.setattr(server.asc, "rename_playlist", lambda n, m: (True, "Renamed: Mix → Mix 2"))
+    server._playlist_rename(PID, "Mix 2")
+    assert logged[0][0][1]["name"] == "Mix"
+    assert logged[1][0][1]["old_name"] == "Mix"
+    assert logged[1][1]["undo_info"]["note"] == "Rename back to 'Mix'"

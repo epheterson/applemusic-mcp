@@ -125,6 +125,11 @@ class ResolvedPlaylist:
     applescript_name: str | None = None  # Playlist name for AppleScript operations
     persistent_id: str | None = None  # Hex ID from AppleScript (e.g., 583528883966122E)
     name: str | None = None  # The playlist's real name when picked by persistent ID
+
+    @property
+    def label(self) -> str | None:
+        """The name to show people: the real name even when picked by ID."""
+        return self.name or self.applescript_name
     raw_input: str = ""  # Original input from user
     error: str | None = None  # Error message if resolution failed
     fuzzy_match: FuzzyMatchResult | None = None  # Fuzzy match details if applicable
@@ -3582,7 +3587,7 @@ def _playlist_tracks(
                         # Find matching playlist by name
                         for pl in playlists:
                             pl_name = pl.get("attributes", {}).get("name", "")
-                            wanted = resolved.name or resolved.applescript_name
+                            wanted = resolved.label
                             if _loose_equals(pl_name, wanted) or _loose_contains(wanted, pl_name):
                                 api_playlist_id = pl.get("id")
                                 break
@@ -3702,7 +3707,7 @@ def _playlist_tracks(
             except Exception:
                 pass  # API not available - explicit stays "Unknown"
 
-        safe_name = "".join(c if c.isalnum() else "_" for c in resolved.applescript_name)
+        safe_name = "".join(c if c.isalnum() else "_" for c in resolved.label)
         result = format_output(
             track_data,
             format,
@@ -3729,7 +3734,7 @@ def _playlist_tracks(
             audit_log.log_action(
                 "playlist_query",
                 {
-                    "playlist": resolved.applescript_name,
+                    "playlist": resolved.label,
                     # Unknown (None) when a filtered read stopped at its limit: log the
                     # matches seen so far, a lower bound, not a misleading 0.
                     "track_count": (
@@ -4274,7 +4279,7 @@ def _playlist_add_preview(
     resolved = _resolve_playlist(playlist.strip())
     if resolved.error:
         return resolved.error
-    dest = resolved.applescript_name or resolved.api_id or playlist.strip()
+    dest = resolved.label or resolved.api_id or playlist.strip()
 
     # Existing contents, so "already there" is reported rather than discovered at
     # write time. Best-effort: without an api_id we simply can't diff, and saying
@@ -4646,7 +4651,7 @@ def _playlist_add(
                         success = False
                         result = (
                             f"AppleScript reported success but the track did not "
-                            f"persist in '{resolved.applescript_name}' after retry. "
+                            f"persist in '{resolved.label}' after retry. "
                             f"Music.app silently reverted the edit server-side (an Apple "
                             f"bug — a manual right-click add fails the same way). Quit and "
                             f"reopen Music.app, then retry; re-adding without relaunching "
@@ -4817,7 +4822,7 @@ def _playlist_add(
         if added:
             audit_log.log_action(
                 "add_to_playlist",
-                {"playlist": resolved.applescript_name, "tracks": added, "method": "applescript"},
+                {"playlist": resolved.label, "tracks": added, "method": "applescript"},
                 undo_info={"playlist_name": resolved.applescript_name, "tracks": added},
             )
 
@@ -4825,7 +4830,7 @@ def _playlist_add(
         fuzzy_info = _format_fuzzy_match(resolved.fuzzy_match)
         if added and not errors:
             return (
-                f"Added {len(added)} track(s) to '{resolved.applescript_name}':\n"
+                f"Added {len(added)} track(s) to '{resolved.label}':\n"
                 + "\n".join(f"  + {t}" for t in added)
                 + fuzzy_info
             )
@@ -5063,7 +5068,7 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
         if not success:
             return f"Error: {_format_applescript_error(str(_page), 'read source playlist')}"
         if not total:
-            return f"Error: Playlist '{resolved.applescript_name}' is empty"
+            return f"Error: Playlist '{resolved.label}' is empty"
         # Pin the source before the copy exists: by name, copying "Mix" to a new
         # "Mix" could find the new, empty one.
         success, source_id = asc.get_playlist_persistent_id(resolved.applescript_name)
@@ -5093,7 +5098,7 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
             audit_log.log_action(
                 "copy_playlist",
                 {
-                    "source": resolved.applescript_name,
+                    "source": resolved.label,
                     "destination": new_name,
                     "error": str(result),
                     "method": "applescript",
@@ -5106,7 +5111,7 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
             )
         added, total, refused = result
         details = {
-            "source": resolved.applescript_name,
+            "source": resolved.label,
             "destination": new_name,
             "track_count": added,
             "method": "applescript",
@@ -10443,7 +10448,7 @@ def _playlist_remove(
         else:
             errors.append(
                 f"{err_prefix}: AppleScript reported success but the track still "
-                f"appears in '{resolved.applescript_name}' — Music.app silently reverted "
+                f"appears in '{resolved.label}' — Music.app silently reverted "
                 f"the edit server-side (an Apple bug; a manual remove fails the same way). "
                 f"Quit and reopen Music.app, then retry."
             )
@@ -10512,7 +10517,7 @@ def _playlist_remove(
     if results:
         audit_log.log_action(
             "remove_from_playlist",
-            {"playlist": resolved.applescript_name, "tracks": results},
+            {"playlist": resolved.label, "tracks": results},
             undo_info={"playlist_name": resolved.applescript_name, "tracks": results},
         )
 
@@ -10655,12 +10660,15 @@ def _playlist_delete(playlist_name: str) -> str:
 
     success, result = asc.delete_playlist(playlist_name)
     if success:
-        # Log deletion with undo info
+        # The script reports the real name, which an ID input doesn't carry.
+        deleted = playlist_name
+        if result.startswith("Deleted playlist: "):
+            deleted = result.removeprefix("Deleted playlist: ")
         audit_log.log_action(
             "delete_playlist",
-            {"name": playlist_name, "track_count": track_count},
+            {"name": deleted, "track_count": track_count},
             undo_info={
-                "playlist_name": playlist_name,
+                "playlist_name": deleted,
                 "tracks": track_names,
                 "note": "Recreate playlist and re-add tracks",
             },
@@ -10678,11 +10686,14 @@ def _playlist_rename(playlist_name: str, new_name: str) -> str:
 
     success, result = asc.rename_playlist(playlist_name, new_name)
     if success:
-        # Log rename for audit trail
+        # The script reports the real old name, which an ID input doesn't carry.
+        old_name = playlist_name
+        if result.startswith("Renamed: ") and " → " in result:
+            old_name = result.removeprefix("Renamed: ").rsplit(" → ", 1)[0]
         audit_log.log_action(
             "rename_playlist",
-            {"old_name": playlist_name, "new_name": new_name},
-            undo_info={"note": f"Rename back to '{playlist_name}'"},
+            {"old_name": old_name, "new_name": new_name},
+            undo_info={"note": f"Rename back to '{old_name}'"},
         )
         return result
     return f"Error: {result}"
