@@ -5391,6 +5391,24 @@ def playlist(
             return _label_write(_playlist_move_api(playlist, folder_target or "root"), rail)
         if err := _macos_only("move"):
             return err
+        if asc.is_subscription_playlist(playlist):
+            # Music.app scripting can't move Apple Music playlists such as
+            # Replay (subscription playlists), and recreating one would lose
+            # it; the web API moves them. Exact name only, so a partial name
+            # never moves one of these by accident.
+            if not (capabilities.current().network and _can_use_library_api()):
+                return (
+                    f"Error: '{playlist}' is an Apple Music playlist, which Music.app can't "
+                    "move. Sign in with `applemusic-mcp login` (level api or higher) and it "
+                    "moves through the API."
+                )
+            if "/" in (folder_target or ""):
+                return (
+                    f"Error: '{playlist}' is an Apple Music playlist; it can only move into "
+                    f"a top-level folder, not '{folder_target}'."
+                )
+            target = folder_target or "root"
+            return _label_write(_playlist_move_api(playlist, target, exact=True), "web")
         if not folder_target:
             if allow_duplicates:
                 # User explicitly confirmed — recreate at root
@@ -5402,20 +5420,6 @@ def playlist(
                 "allow_duplicates=True — this recreates the playlist at root "
                 "with the same tracks, but the playlist ID will change."
             )
-        if (
-            capabilities.current().network
-            and _can_use_library_api()
-            and asc.is_subscription_playlist(playlist)
-        ):
-            # Music.app scripting can't move Apple Music playlists such as
-            # Replay (subscription playlists); the web API can. Exact name
-            # only, so a partial name never moves one of these by accident.
-            if "/" in folder_target:
-                return (
-                    f"Error: '{playlist}' is an Apple Music playlist; it can only move into "
-                    f"a top-level folder, not '{folder_target}'."
-                )
-            return _label_write(_playlist_move_api(playlist, folder_target, exact=True), "web")
         return _playlist_move(playlist, folder_target)
     elif action in ("folders", "tree"):
         # Explicit, discoverable folder view (macOS). Folders are otherwise invisible
@@ -6157,16 +6161,23 @@ def _replay_list(periods: list[dict], format: str) -> str:
         if r["in_library"]:
             line += " (in your library)"
         lines.append(line)
+    if have is None:
+        lines.append("Couldn't check which are in your library.")
     add = "library(action='replay', replay_action='add', year=...)"
+    # Playing by name in Music.app needs only the Music permission; a link
+    # needs UI scripting in Music.app or the web player.
+    example = next((r["playlist_name"] for r in rows if r["in_library"]), None)
     if not APPLESCRIPT_AVAILABLE:
         lines.append(f"Play one with playback(action='play', url=...), or add it with {add}.")
-    else:
-        # Playing by name in Music.app needs only the Music permission; a link
-        # needs UI scripting in Music.app or the web player.
-        example = next((r for r in rows if r["in_library"]), rows[0])["playlist_name"]
+    elif example:
         lines.append(
             f"Play one in your library with playback(action='play', playlist='{example}'). "
             f"Add others with {add}, or play a link with playback(action='play', url=...)."
+        )
+    else:
+        lines.append(
+            f"Add one with {add}, then play it by name, or play a link with "
+            "playback(action='play', url=...)."
         )
     return "\n".join(lines)
 

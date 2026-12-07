@@ -386,7 +386,7 @@ def test_slow_list_reads_apple_music_playlists_one_property_at_a_time(monkeypatc
     script = seq.calls[0]
     assert "repeat with p in subscription playlists" in script
     sub = script[script.index("repeat with p in subscription playlists") :]
-    assert sub.count("try") >= 4  # name, persistent ID, count, time each guarded
+    assert sub.count("on error") == 4  # name, persistent ID, count, time each guarded
 
 
 def test_get_playlists_parses_apple_music_rows(monkeypatch):

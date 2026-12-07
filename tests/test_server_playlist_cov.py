@@ -1093,17 +1093,37 @@ class TestPlaylistMoveSubscription:
             "top-level folder, not 'Music/Replay'."
         )
 
-    def test_without_sign_in_stays_native(self, native, monkeypatch):
-        monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
-        server.playlist(action="move", playlist="Replay 2018", folder="Replay")
-        native.api.assert_not_called()
-        assert native.moved == ["Replay 2018"]
+    _NEEDS_SIGN_IN = (
+        "Error: 'Replay 2018' is an Apple Music playlist, which Music.app can't move. "
+        "Sign in with `applemusic-mcp login` (level api or higher) and it moves through "
+        "the API."
+    )
 
-    def test_music_level_stays_native(self, native, monkeypatch):
-        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
-        server.playlist(action="move", playlist="Replay 2018", folder="Replay")
+    def test_without_sign_in_says_it_needs_the_sign_in(self, native, monkeypatch):
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
+        out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
         native.api.assert_not_called()
-        assert native.moved == ["Replay 2018"]
+        assert native.moved == []
+        assert out == self._NEEDS_SIGN_IN
+
+    def test_music_level_says_it_needs_the_sign_in(self, native, monkeypatch):
+        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+        out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
+        native.api.assert_not_called()
+        assert native.moved == []
+        assert out == self._NEEDS_SIGN_IN
+
+    def test_own_playlist_without_sign_in_still_moves_natively(self, native, monkeypatch):
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
+        server.playlist(action="move", playlist="Mix", folder="Replay")
+        assert native.moved == ["Mix"]
+
+    def test_move_to_top_level_goes_over_the_api_never_recreates(self, native, monkeypatch):
+        monkeypatch.setattr(
+            server, "_playlist_move_to_root", lambda *a: pytest.fail("recreated the playlist")
+        )
+        server.playlist(action="move", playlist="Replay 2018", allow_duplicates=True)
+        native.api.assert_called_once_with("Replay 2018", "root", exact=True)
 
     def test_api_move_of_an_apple_music_playlist_is_exact_name_only(self, monkeypatch):
         monkeypatch.setattr(
@@ -2387,6 +2407,7 @@ class TestPlaylistDispatcher:
     def test_action_move_native_to_folder(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server.asc, "is_subscription_playlist", lambda name: False)
         monkeypatch.setattr(server.asc, "move_to_folder", lambda pl, folder: (True, "Moved"))
         result = server.playlist(action="move", playlist="My PL", name="Summer")
         assert "Moved" in result
@@ -2394,12 +2415,14 @@ class TestPlaylistDispatcher:
     def test_action_move_native_no_folder_needs_confirm(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server.asc, "is_subscription_playlist", lambda name: False)
         result = server.playlist(action="move", playlist="My PL")
         assert "cannot move" in result.lower() or "allow_duplicates" in result
 
     def test_action_move_native_no_folder_with_confirm(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server.asc, "is_subscription_playlist", lambda name: False)
         monkeypatch.setattr(server.asc, "move_to_root", lambda name: (True, "Moved to root"))
         result = server.playlist(action="move", playlist="My PL", allow_duplicates=True)
         assert "root" in result.lower() or "Moved" in result

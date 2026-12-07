@@ -272,6 +272,10 @@ class TestCreateFolder:
 class TestMoveToFolder:
     """Tests for move action (AppleScript path)."""
 
+    @pytest.fixture(autouse=True)
+    def _own_playlists(self, monkeypatch):
+        monkeypatch.setattr(server.asc, "is_subscription_playlist", lambda name: False)
+
     def test_moves_playlist_successfully(self, monkeypatch):
         """Should move playlist to folder via AppleScript."""
 

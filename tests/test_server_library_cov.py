@@ -1320,7 +1320,9 @@ class TestLibraryReplayRecap:
         replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
         rows = json.loads(server.library(action="replay", year="list", format="json"))
         assert rows[1]["in_library"] is None
-        assert "in your library" not in server.library(action="replay", year="list")
+        out = server.library(action="replay", year="list")
+        assert "(in your library)" not in out
+        assert "Couldn't check which are in your library." in out
 
     def test_replay_off_says_how_to_turn_it_on(self, replay_api):
         replay_api.get(AMP + "/me/music-summaries/search", json={"data": []})
@@ -1672,6 +1674,31 @@ class TestReplayBotFixes:
     def test_music_app_limit_zero_reads_every_track(self, replay_local):
         server.library(action="replay", limit=0)
         assert replay_local.reads == [("Replay 2025", 0, server.asc.ALL_TRACKS)]
+
+
+class TestReplayListHints:
+    @pytest.fixture
+    def listed(self, replay_api, monkeypatch):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server, "get_storefront", lambda: "us")
+        replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
+        return monkeypatch
+
+    def test_none_in_the_library_suggests_adding_first(self, listed):
+        listed.setattr(
+            server.amp_api, "list_playlists", lambda: [{"name": "Mix", "globalId": "pl.u-1"}]
+        )
+        out = server.library(action="replay", year="list")
+        assert "in your library" not in out
+        assert out.endswith(
+            "Add one with library(action='replay', replay_action='add', year=...), then play it "
+            "by name, or play a link with playback(action='play', url=...)."
+        )
+
+    def test_unknown_library_state_is_said_in_text(self, listed):
+        listed.setattr(server.amp_api, "list_playlists", lambda: [])
+        out = server.library(action="replay", year="list")
+        assert "Couldn't check which are in your library." in out
 
 
 class TestLibraryReplayAdd:
