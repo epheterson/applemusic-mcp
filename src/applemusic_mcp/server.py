@@ -10688,8 +10688,9 @@ def _playlist_rename(playlist_name: str, new_name: str) -> str:
     if success:
         # The script reports the real old name, which an ID input doesn't carry.
         old_name = playlist_name
-        if result.startswith("Renamed: ") and " → " in result:
-            old_name = result.removeprefix("Renamed: ").rsplit(" → ", 1)[0]
+        suffix = f" → {new_name}"
+        if result.startswith("Renamed: ") and result.endswith(suffix):
+            old_name = result.removeprefix("Renamed: ").removesuffix(suffix)
         audit_log.log_action(
             "rename_playlist",
             {"old_name": old_name, "new_name": new_name},

@@ -493,7 +493,7 @@ When a user asks for something, the right MCP tool depends on whether they're se
 | Add a song (in library OR catalog) to a playlist | `playlist(action='add', track='...', auto_add=True)` | `auto_add=True` is required to reach the catalog when the song isn't already in the library. Default is False to avoid unwanted library writes — set it to True for "fill this playlist" workflows. |
 | Browse charts / recommendations | `discover` | API only. No UI fallback for this one. |
 | Pick one of several playlists with the same name | `playlist(..., playlist='<ID>')` | On macOS every playlist input takes the 16-hex ID from `playlist(action='list')`. A same-name refusal lists each candidate's ID and song count: pass the ID, don't ask the user to rename. |
-| Apple Music Replay (top songs, albums, artists by year) | `library(action='replay', year='2018')` | `year='list'` shows every year's Replay playlist and link; `replay_action='add'` adds them to the library, where they play and move like other playlists. Signed in gives play counts and every year; Music.app-only reads the Replay playlists the user added. |
+| Apple Music Replay (top songs, albums, artists by year) | `library(action='replay', year='2018')` | `year='list'` shows every year's Replay playlist and link; `replay_action='add'` adds them to the library, where they play like other playlists; moving one into a folder needs the sign-in, because Music.app can't move them. Signed in gives play counts and every year; Music.app-only reads the Replay playlists the user added. |
 | Check sign-in and macOS permissions | `config(action='status')` | Shows sign-in, level and each macOS permission the level needs, what it's used for, and the fix when one is missing. |
 
 `library(action='search')` returns one page: `limit` (default 25) caps the results and `offset` pages through larger result sets. The text header shows `start-end of total`, so when `end < total` there are more results — bump `offset` by `limit` to fetch the next page (mirrors `action='browse'`).
@@ -502,7 +502,7 @@ If `library(action='search')` returns "No songs found in library", it is **not**
 
 ## Compound flows (no API)
 
-Recipes for replicating applemusic-mcp's catalog features without an API token. Gate each user request on "does this need catalog access?" — pure library and playback ops stay in AppleScript; only catalog lookups go through UI automation.
+These recipes are for scripting Music.app directly, without the applemusic-mcp server. With the server, use its tools: it no longer adds songs through the Music.app UI (removed in 0.15.0), and its level setting is the user's limit, not something to route around. Recipes for replicating applemusic-mcp's catalog features without an API token. Gate each user request on "does this need catalog access?" — pure library and playback ops stay in AppleScript; only catalog lookups go through UI automation.
 
 ### Add a catalog song to the user's library
 

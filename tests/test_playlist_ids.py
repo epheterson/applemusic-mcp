@@ -276,3 +276,11 @@ def test_delete_and_rename_by_id_log_the_real_name(monkeypatch):
     assert logged[0][0][1]["name"] == "Mix"
     assert logged[1][0][1]["old_name"] == "Mix"
     assert logged[1][1]["undo_info"]["note"] == "Rename back to 'Mix'"
+
+
+def test_rename_log_handles_an_arrow_in_the_new_name(monkeypatch):
+    logged = []
+    monkeypatch.setattr(server.audit_log, "log_action", lambda *a, **k: logged.append(a))
+    monkeypatch.setattr(server.asc, "rename_playlist", lambda n, m: (True, f"Renamed: Mix → {m}"))
+    server._playlist_rename(PID, "A → B")
+    assert logged[0][1]["old_name"] == "Mix"

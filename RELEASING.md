@@ -77,9 +77,10 @@ tests **skipped** (a locked screen skips everything — that is not validation).
 
 ## Only when `make preflight` is green (plus `make preflight-ui` on both Macs for UI changes):
 
-1. Bump the version in **all three** places (they must match or the lock/release
-   drifts): `pyproject.toml`, `src/applemusic_mcp/__init__.py`, and the
-   `applemusic-mcp` entry in `uv.lock`.
+1. Bump the version in **every** surface `scripts/check_versions.py` lists
+   (pyproject, `__init__.py`, `uv.lock` via `uv lock`, `server.json` twice,
+   `SKILL.md`, the plugin manifest and its `uvx` pin), copy `SKILL.md` to
+   `plugin/skills/apple-music/SKILL.md`, then run the script until it agrees.
 2. Add a `CHANGELOG.md` entry under the new version.
 3. Update `SKILL.md` if any user-facing behavior changed (errors, setup,
    add/lookup flow).
