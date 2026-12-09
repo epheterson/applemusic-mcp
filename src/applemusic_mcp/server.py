@@ -5399,6 +5399,54 @@ def _playlist_sort_api(
     return f"Sorted '{label}' in place by {sort_by} ({len(rows)} songs). {_SORT_HOW}{leftover}"
 
 
+def _playlist_sorted_view(playlist: str, sort_by: str, limit: int, offset: int) -> str:
+    """List a playlist's songs in sorted order. Read-only: nothing is written."""
+    if not playlist:
+        return "Error: playlist is required"
+    sort_by = sort_by.strip().lower()
+    if sort_by not in playlist_sort.SORT_KEYS:
+        return f"Error: sort_by must be one of {', '.join(playlist_sort.SORT_KEYS)}"
+    is_api_id = playlist.startswith("p.") and playlist[2:].isalnum()
+    if _write_rail("sort") == "native" and not is_api_id:
+        resolved = _resolve_playlist(playlist)
+        if resolved.error:
+            return resolved.error
+        label = resolved.label or playlist
+        pid = resolved.persistent_id
+        if not pid:
+            ok, pid = asc.get_playlist_persistent_id(resolved.applescript_name or playlist)
+            if not ok:
+                return f"Error: {_format_applescript_error(str(pid), 'find playlist')}"
+        ok, got = asc.get_playlist_sort_rows(pid)
+        if not ok:
+            return f"Error: {_format_applescript_error(str(got), 'read playlist')}"
+        rows = got[1]
+    else:
+        if not _can_use_library_api():
+            return "Error: reading this playlist needs the web sign-in (`applemusic-mcp login`)."
+        if is_api_id:
+            pid = playlist
+        else:
+            try:
+                pid, _ = _find_api_playlist_by_name(playlist)
+            except _SameNamePlaylists as exc:
+                return str(exc)
+        if not pid:
+            return _resolve_failure_msg(f"playlist {playlist!r} not found in your library")
+        label = playlist
+        rows = amp_api.get_tracks(pid)
+        if rows is None:
+            return _unreadable_playlist_msg(label)
+    if not rows:
+        return f"'{label}' is empty."
+    idx = playlist_sort.order(rows, sort_by)
+    limit = limit if limit and limit > 0 else len(rows)
+    return (
+        f"'{label}' sorted by {sort_by} ({len(rows)} songs; the playlist itself is unchanged):\n"
+        + playlist_sort.preview(rows, idx, limit=limit, start=max(0, offset))
+    )
+
+
 def _playlist_copy(source: str = "", new_name: str = "") -> str:
     """Internal: Copy playlist."""
     # Validate inputs
@@ -5695,15 +5743,17 @@ def playlist(
     verify: bool = True,
     auto_add: Optional[bool] = None,
     replace: str = "",
-    sort_by: str = "artist",
+    sort_by: str = "",
     in_place: bool = False,
 ) -> str:
-    """Playlist and folder operations. Actions: list, folders (macOS — show the folder tree; folders are NOT in `list`), tracks, search, create, add, copy, sort, move, path (macOS), remove, delete, rename. (move/remove/delete/rename work on every OS — via Music.app on macOS, via the web API on Windows/Linux. Only folders/path are macOS-only.) On macOS any playlist input also takes the playlist's ID from action='list' (16 hex characters), which picks exactly that one when names repeat. To find a playlist by name, use action='list' with filter='alice' (loose name match) rather than action='search', which searches the TRACKS inside a given playlist and needs a playlist param. action='tracks' returns one page: limit (default 500; 0 = every track) caps the tracks returned, offset pages through longer playlists, and the text header shows 'start-end of total' with a note when more remain; filter (loose match on track name or artist) is applied across the whole playlist, then paged. Folders support slash-separated paths (e.g. 'Summer/Chill/Deep'). Apple Music playlists in the library, such as 'Replay 2025', work here like any playlist; for the Replay stats or to add the Replay playlists, use library(action='replay'). For action='add', `track` accepts a song NAME, a catalog song id (a numeric id like '1440857781' — pins the EXACT edition, avoiding name/album version mismatches), or a library id; set auto_add=True to find tracks not already in the user's library — this is required to add catalog songs the user doesn't own. Note: adding a not-yet-owned catalog track to a Music.app-made playlist is two-step — it's added to the library over the API, then attached locally once iCloud syncs it down (usually seconds). If the sync is slow it may return "added to your library — re-run to attach"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes to the foreground as a last-resort sync nudge — expected, not a glitch. To SWAP one track for another, use action='add' with `replace`=<the old track to remove>: it adds the new track, confirms it actually persisted, and only THEN removes the old one — so if the add silently reverts (a Music.app bug), the old track is kept rather than lost. action='sort' orders a playlist by sort_by ('artist' — then album, disc, track; 'album'; 'title'; 'year'). By default it writes a NEW sorted copy ('<name> (sorted by artist)', or new_name) and leaves the original untouched. in_place=True reorders the original itself, which is a little destructive: Apple offers no way to reorder a playlist, so it first writes the sorted copy as a backup, then empties the original and refills it from the backup in order, checks the result, and only then deletes the backup; if any step fails the backup is kept and named. Side effects of in_place: each song's 'date added' to that playlist becomes today, and the change syncs to the user's devices and to anyone the playlist is shared with. Smart and Apple Music playlists can only be sorted as a copy. dry_run=True previews the new order without writing. Tell the user which mode ran."""
+    """Playlist and folder operations. Actions: list, folders (macOS — show the folder tree; folders are NOT in `list`), tracks, search, create, add, copy, sort, move, path (macOS), remove, delete, rename. (move/remove/delete/rename work on every OS — via Music.app on macOS, via the web API on Windows/Linux. Only folders/path are macOS-only.) On macOS any playlist input also takes the playlist's ID from action='list' (16 hex characters), which picks exactly that one when names repeat. To find a playlist by name, use action='list' with filter='alice' (loose name match) rather than action='search', which searches the TRACKS inside a given playlist and needs a playlist param. action='tracks' returns one page: limit (default 500; 0 = every track) caps the tracks returned, offset pages through longer playlists, and the text header shows 'start-end of total' with a note when more remain; filter (loose match on track name or artist) is applied across the whole playlist, then paged. Folders support slash-separated paths (e.g. 'Summer/Chill/Deep'). Apple Music playlists in the library, such as 'Replay 2025', work here like any playlist; for the Replay stats or to add the Replay playlists, use library(action='replay'). For action='add', `track` accepts a song NAME, a catalog song id (a numeric id like '1440857781' — pins the EXACT edition, avoiding name/album version mismatches), or a library id; set auto_add=True to find tracks not already in the user's library — this is required to add catalog songs the user doesn't own. Note: adding a not-yet-owned catalog track to a Music.app-made playlist is two-step — it's added to the library over the API, then attached locally once iCloud syncs it down (usually seconds). If the sync is slow it may return "added to your library — re-run to attach"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes to the foreground as a last-resort sync nudge — expected, not a glitch. To SWAP one track for another, use action='add' with `replace`=<the old track to remove>: it adds the new track, confirms it actually persisted, and only THEN removes the old one — so if the add silently reverts (a Music.app bug), the old track is kept rather than lost. action='sort' orders a playlist by sort_by ('artist' — then album, disc, track; 'album'; 'title'; 'year'). By default it writes a NEW sorted copy ('<name> (sorted by artist)', or new_name) and leaves the original untouched. in_place=True reorders the original itself, which is a little destructive: Apple offers no way to reorder a playlist, so it first writes the sorted copy as a backup, then empties the original and refills it from the backup in order, checks the result, and only then deletes the backup; if any step fails the backup is kept and named. Side effects of in_place: each song's 'date added' to that playlist becomes today, and the change syncs to the user's devices and to anyone the playlist is shared with. Smart and Apple Music playlists can only be sorted as a copy. dry_run=True previews the new order without writing. Tell the user which mode ran. To just SHOW a playlist sorted (nothing written, no copy), use action='tracks' with sort_by; limit/offset page it. Prefer that when the user only wants to see the order."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "list":
         return _playlist_list(format, export, full, filter, limit, offset)
     elif action == "tracks":
+        if sort_by:
+            return _playlist_sorted_view(playlist or name, sort_by, limit, offset)
         return _playlist_tracks(
             playlist, filter, limit, offset, format, export, full, fetch_explicit
         )

@@ -44,13 +44,14 @@ def order(rows: list[dict], by: str) -> list[int]:
     return sorted(range(len(rows)), key=lambda i: (_key(rows[i], by), i))
 
 
-def preview(rows: list[dict], idx: list[int], limit: int = 15) -> str:
-    """Numbered "Artist — Album — Title" lines for the first ``limit`` rows."""
+def preview(rows: list[dict], idx: list[int], limit: int = 15, start: int = 0) -> str:
+    """Numbered "Artist — Album — Title" lines for ``limit`` rows from ``start``."""
     lines = [
         f"  {n}. {rows[i].get('artist') or 'Unknown artist'} — "
         f"{rows[i].get('album') or 'Unknown album'} — {rows[i].get('name') or 'Unknown title'}"
-        for n, i in enumerate(idx[:limit], 1)
+        + (f" ({rows[i]['year']})" if rows[i].get("year") not in (None, "", "0", 0) else "")
+        for n, i in enumerate(idx[start : start + limit], start + 1)
     ]
-    if len(idx) > limit:
-        lines.append(f"  … and {len(idx) - limit} more")
+    if len(idx) > start + limit:
+        lines.append(f"  … and {len(idx) - start - limit} more")
     return "\n".join(lines)

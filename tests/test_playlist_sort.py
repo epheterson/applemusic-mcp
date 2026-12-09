@@ -429,3 +429,29 @@ class TestMusicAppReplies:
         assert server.asc.clear_playlist("X") == (True, 0)
         self._run(monkeypatch, "ERROR:Smart playlists can't be edited")
         assert server.asc.clear_playlist("X") == (False, "Smart playlists can't be edited")
+
+
+def test_sorted_view_lists_everything_and_writes_nothing(music):
+    fake = music()
+    out = server.playlist(action="tracks", playlist="Mix", sort_by="artist")
+    assert out.index("A — Album A — a") < out.index("B —")
+    assert "3 songs" in out and "unchanged" in out
+    assert list(fake.pl) == ["SRC"] and names(fake, "SRC") == ["b", "z", "a"]
+
+
+def test_sorted_view_pages(music):
+    music()
+    out = server.playlist(action="tracks", playlist="Mix", sort_by="artist", limit=1, offset=1)
+    assert "2. A — Album A — z" in out and "a\n" not in out and "B —" not in out
+
+
+def test_tracks_without_sort_by_is_the_plain_listing(music, monkeypatch):
+    music()
+    monkeypatch.setattr(server, "_playlist_tracks", lambda *a, **k: "plain")
+    assert server.playlist(action="tracks", playlist="Mix") == "plain"
+
+
+def test_sort_still_defaults_to_artist(music):
+    fake = music()
+    server.playlist(action="sort", playlist="Mix")
+    assert fake.pl["NEW1"]["name"] == "Mix (sorted by artist)"
