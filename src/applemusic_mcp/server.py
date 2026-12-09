@@ -1038,10 +1038,8 @@ def _has_developer_token() -> bool:
 
     Returns False on any exception from get_developer_token() — that
     includes missing/expired tokens AND environmental failures (config dir
-    permissions, malformed JSON, etc). Callers that have a tokenless
-    fallback (e.g. AppleScript) use this for feature detection so the raw
-    exception doesn't leak to users where the operation could have
-    succeeded without API access.
+    permissions, malformed JSON, etc). Only a generated token counts; a
+    harvested web-player token does not.
 
     Set APPLEMUSIC_FORCE_TOKENLESS=1 to force the tokenless path for
     testing UI automation flows without touching your credentials.
@@ -4500,12 +4498,15 @@ def _playlist_add(
         # equivalent for fetching an album's tracklist by name. Without a
         # token we'd leak "Developer token not found" (same class as the
         # ID-guard below). Tell the user clearly what's needed.
-        if not _has_developer_token():
+        if not capabilities.current().network:
+            return "Error: " + capabilities.denied_message("Adding by album", "api")
+        if not _can_use_library_api():
             return (
                 "Error: Adding by album requires an API token (the album's "
                 "tracklist is fetched from the catalog). To add tracks "
                 "without a token, pass them by name. To configure an API "
-                "token, run: applemusic-mcp login --dev"
+                "token, run `applemusic-mcp login` (browser sign-in, no Apple "
+                "Developer account) or `applemusic-mcp login --dev`."
             )
         resolved_albums = _resolve_album(album, artist)
         for r in resolved_albums:
@@ -4690,21 +4691,24 @@ def _playlist_add(
 
         # Process IDs (catalog or library IDs)
         # NOTE: track IDs require the API to resolve catalog/library metadata
-        # before handing off to AppleScript. If the user has no developer
-        # token, fail with a specific message rather than letting the
+        # before handing off to AppleScript. Without the API sign-in, fail
+        # with a specific message rather than letting the
         # FileNotFoundError leak — same defensive class as _playlist_create
         # et al, just with a different fix shape (we can't avoid the API
         # entirely here, but we can tell the user exactly why their input
         # type isn't workable on this configuration).
-        if ids_list:
-            if not _has_developer_token():
-                errors.append(
-                    "Track IDs require an API token on macOS (resolving the ID's "
-                    "catalog metadata uses the REST API). To add by ID without a "
-                    "token, pass the track by name instead. To configure an API "
-                    "token, run: applemusic-mcp login --dev"
-                )
-                ids_list = []  # Skip the ID loop below
+        if ids_list and not capabilities.current().network:
+            errors.append(capabilities.denied_message("Adding by track ID", "api"))
+            ids_list = []  # Skip the ID loop below
+        elif ids_list and not _can_use_library_api():
+            errors.append(
+                "Track IDs require an API token on macOS (resolving the ID's "
+                "catalog metadata uses the REST API). To add by ID without a "
+                "token, pass the track by name instead. To configure an API "
+                "token, run `applemusic-mcp login` (browser sign-in, no Apple "
+                "Developer account) or `applemusic-mcp login --dev`."
+            )
+            ids_list = []
 
         if ids_list:
             headers = get_headers()
@@ -5666,8 +5670,8 @@ def _library_search(
             # a Claude session reading that error would (correctly) tell
             # the user to run generate-token+authorize — which is the EXACT
             # misleading-message bug v0.9.3 and v0.9.4 fought against. Only
-            # cascade when a token is actually configured (the API may see
-            # cloud-synced tracks AS hasn't seen yet).
+            # cascade when signed in to the API and the level allows the
+            # network (the API may see cloud-synced tracks AS hasn't seen yet).
             #
             # Genre is local-only and never cascades to the API, so a zero
             # result means zero — say so plainly. Without this, a configured
@@ -5676,7 +5680,7 @@ def _library_search(
             # when it ran fine and simply matched nothing.
             if types == "genre":
                 return f"No tracks found in library with genre matching " f"'{query}'."
-            if not _has_developer_token():
+            if not (capabilities.current().network and _can_use_library_api()):
                 return (
                     f"No {types} found in library. "
                     f"To search the Apple Music catalog instead, use "
