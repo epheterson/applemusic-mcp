@@ -95,8 +95,13 @@ class FakeMusic:
         return True, (n, n, [])
 
     def delete(self, pid):
+        if "delete" in self.fail:
+            return False, "delete broke"
         self.pl.pop(pid)
         return True, "Deleted"
+
+    def count(self, pid):
+        return len(self.pl[pid]["tracks"]) if pid in self.pl else None
 
 
 UNSORTED = [_row("b", "B"), _row("z", "A", "Album A", track=2), _row("a", "A", "Album A", track=1)]
@@ -119,7 +124,10 @@ def music(monkeypatch):
         monkeypatch.setattr(server.asc, "clear_playlist", fake.clear)
         monkeypatch.setattr(server.asc, "copy_playlist_tracks", fake.copy_all)
         monkeypatch.setattr(server.asc, "delete_playlist_by_id", fake.delete)
-        monkeypatch.setattr(server.audit_log, "log_action", lambda *a, **k: None)
+        monkeypatch.setattr(server.asc, "playlist_track_count", fake.count)
+        monkeypatch.setattr(server.asc, "get_playlist_names", lambda: (True, [p["name"] for p in fake.pl.values()]))
+        fake.audit = []
+        monkeypatch.setattr(server.audit_log, "log_action", lambda *a, **k: fake.audit.append((a, k)))
         return fake
 
     return make
@@ -180,6 +188,9 @@ def test_in_place_refill_failure_keeps_the_backup(music):
     out = server._playlist_sort("Mix", in_place=True)
     assert names(fake, "NEW1") == ["a", "z", "b"]  # backup kept, complete
     assert "NEW1" in out and out.startswith("Error")
+    # It says what's really in the original (1 song went back), not "0".
+    assert "1 of 3" in out
+    assert fake.audit, "a failed in-place run leaves an audit record of the backup"
 
 
 def test_in_place_clear_failure_keeps_the_backup(music):
@@ -255,6 +266,7 @@ def web(monkeypatch):
         fake = FakeWeb(tracks, can_edit)
         fake.original = list(tracks)
         monkeypatch.setattr(server, "_write_rail", lambda op: "web")
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda n: ("p.SRC", None))
         for fn in ("list_playlists", "get_tracks", "create_playlist", "add_tracks", "remove_track", "delete_playlist"):
             monkeypatch.setattr(server.amp_api, fn, getattr(fake, fn))
@@ -295,3 +307,125 @@ def test_web_in_place_needs_an_editable_playlist(web):
     fake = web(can_edit=False)
     out = server._playlist_sort("Mix", in_place=True)
     assert out.startswith("Error") and list(fake.pl) == ["p.SRC"]
+
+
+def test_backup_name_is_unique_per_run(music):
+    fake = music()
+    fake.fail.add("copy_all")
+    server._playlist_sort("Mix", in_place=True)
+    assert fake.pl["NEW1"]["name"].startswith("Mix (backup before sort ")
+    assert fake.pl["NEW1"]["name"] != "Mix (backup before sort)"
+
+
+def test_failed_backup_delete_is_reported(music):
+    fake = music()
+    fake.fail.add("delete")
+    out = server._playlist_sort("Mix", in_place=True)
+    assert names(fake, "SRC") == ["a", "z", "b"]
+    assert "couldn't be deleted" in out and "NEW1" in out
+
+
+def test_in_place_refuses_a_loose_name_match(music, monkeypatch):
+    fake = music()
+    fuzzy = server.FuzzyMatchResult(matched_name="Mix", query="Mx", normalized_query="mx", normalized_match="mix", transformations=[], match_type="partial")
+    monkeypatch.setattr(
+        server,
+        "_resolve_playlist",
+        lambda p: server.ResolvedPlaylist(raw_input=p, applescript_name="Mix", fuzzy_match=fuzzy),
+    )
+    out = server._playlist_sort("Mx", in_place=True)
+    assert out.startswith("Error") and "exact" in out
+    assert list(fake.pl) == ["SRC"]
+
+
+def test_in_place_refuses_two_playlists_with_the_name(music, monkeypatch):
+    fake = music()
+    fake.pl["OTHER"] = {"name": "Mix", "kind": "user", "tracks": []}
+    monkeypatch.setattr(
+        server,
+        "_resolve_playlist",
+        lambda p: server.ResolvedPlaylist(raw_input=p, applescript_name="Mix"),
+    )
+    monkeypatch.setattr(server, "_same_name_error", lambda n, c: f"Error: {c} playlists are named {n!r}")
+    out = server._playlist_sort("Mix", in_place=True)
+    assert "2 playlists" in out
+    assert names(fake, "SRC") == ["b", "z", "a"]
+
+
+def test_new_name_with_in_place_is_rejected(music):
+    fake = music()
+    out = server._playlist_sort("Mix", new_name="X", in_place=True)
+    assert out.startswith("Error") and list(fake.pl) == ["SRC"]
+
+
+def test_web_sort_needs_the_web_sign_in(web, monkeypatch):
+    web()
+    monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
+    out = server._playlist_sort("Mix")
+    assert out.startswith("Error") and "applemusic-mcp login" in out
+
+
+def test_web_order_check_waits_for_a_lagging_read(web, monkeypatch):
+    fake = web()
+    real = fake.get_tracks
+    calls = {"n": 0}
+
+    def lagging(pid):
+        calls["n"] += 1
+        return [] if (pid == "p.NEW1" and calls["n"] == 2) else real(pid)
+
+    monkeypatch.setattr(server.amp_api, "get_tracks", lagging)
+    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+    out = server._playlist_sort("Mix")
+    assert out.startswith("Created")
+
+
+def test_web_in_place_refuses_a_loose_name_match(web, monkeypatch):
+    fake = web()
+    fuzzy = server.FuzzyMatchResult(matched_name="Mix", query="Mx", normalized_query="mx", normalized_match="mix", transformations=[], match_type="partial")
+    monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda n: ("p.SRC", fuzzy))
+    out = server._playlist_sort("Mx", in_place=True)
+    assert out.startswith("Error") and "exact" in out
+    assert list(fake.pl) == ["p.SRC"]
+
+
+class TestMusicAppReplies:
+    """Parsing of the sort helpers' replies from Music.app."""
+
+    def _run(self, monkeypatch, *outputs):
+        seq = list(outputs)
+        calls = []
+
+        def run(script):
+            calls.append(script)
+            return True, seq.pop(0)
+
+        monkeypatch.setattr(server.asc, "run_applescript", run)
+        return calls
+
+    def test_sort_rows(self, monkeypatch):
+        us = "\x1f"
+        self._run(monkeypatch, "user\x1e" + us.join(["Song", "Art", "Alb", "1", "3", "1999"]))
+        ok, (kind, rows) = server.asc.get_playlist_sort_rows("X")
+        assert ok and kind == "user"
+        assert rows == [{"name": "Song", "artist": "Art", "album": "Alb", "disc": "1", "track": "3", "year": "1999"}]
+
+    def test_sort_rows_empty_playlist(self, monkeypatch):
+        self._run(monkeypatch, "smart")
+        assert server.asc.get_playlist_sort_rows("X") == (True, ("smart", []))
+
+    def test_ordered_copy_pages_and_refusals(self, monkeypatch):
+        calls = self._run(monkeypatch, "50\nBad Song", "60")
+        ok, (copied, refused) = server.asc.copy_tracks_in_order("S", "D", list(range(1, 61)), 60)
+        assert ok and copied == 60 and refused == ["Bad Song"] and len(calls) == 2
+        assert "{51, 52" in calls[1]
+
+    def test_ordered_copy_stops_if_the_source_changed(self, monkeypatch):
+        self._run(monkeypatch, "ERROR:CHANGED")
+        assert server.asc.copy_tracks_in_order("S", "D", [2, 1], 2) == (False, server.asc._PLAYLIST_CHANGED)
+
+    def test_clear_playlist(self, monkeypatch):
+        self._run(monkeypatch, "0")
+        assert server.asc.clear_playlist("X") == (True, 0)
+        self._run(monkeypatch, "ERROR:Smart playlists can't be edited")
+        assert server.asc.clear_playlist("X") == (False, "Smart playlists can't be edited")

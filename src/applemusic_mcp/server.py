@@ -5121,15 +5121,17 @@ _SORT_HOW = (
     "change syncs to your devices and to anyone the playlist is shared with."
 )
 
+_SORT_EXACT = (
+    "Error: in_place rewrites the playlist, so it needs the exact name or the "
+    "playlist's ID. '{query}' only loosely matched '{name}'."
+)
+
 
 def _sort_plan(rows: list[dict], label: str, sort_by: str, dry_run: bool):
     """(order, message): message is set when there's nothing to write."""
     if not rows:
         return None, f"'{label}' is empty — nothing to sort."
-    try:
-        idx = playlist_sort.order(rows, sort_by)
-    except ValueError as exc:
-        return None, f"Error: {exc}"
+    idx = playlist_sort.order(rows, sort_by)
     if idx == list(range(len(rows))):
         return None, f"'{label}' is already sorted by {sort_by}; nothing changed."
     if dry_run:
@@ -5138,6 +5140,24 @@ def _sort_plan(rows: list[dict], label: str, sort_by: str, dry_run: bool):
             + playlist_sort.preview(rows, idx)
         )
     return idx, None
+
+
+def _sort_copy_name(label: str, sort_by: str, new_name: str, in_place: bool) -> str:
+    if in_place:
+        # Unique per run, so a backup kept by a failed run is never confused
+        # with a later one.
+        return f"{label} (backup before sort {time.strftime('%Y-%m-%d %H.%M.%S')})"
+    return new_name or f"{label} (sorted by {sort_by})"
+
+
+def _sort_failed(label: str, sort_by: str, copy_name: str, copy_id: str, msg: str) -> str:
+    """Log a failed in-place run with the backup it kept, then return the error."""
+    audit_log.log_action(
+        "sort_playlist",
+        {"playlist": label, "sort_by": sort_by, "in_place": True, "error": msg,
+         "backup": copy_name, "backup_id": copy_id},
+    )
+    return msg
 
 
 def _playlist_sort(
@@ -5153,10 +5173,16 @@ def _playlist_sort(
     and keeps that backup whenever a later step fails."""
     if not playlist:
         return "Error: playlist is required for sort"
+    if in_place and new_name:
+        return (
+            "Error: new_name names the sorted copy; in_place reorders the original and "
+            "makes no copy to keep. Use one or the other."
+        )
     sort_by = (sort_by or "artist").strip().lower()
     if sort_by not in playlist_sort.SORT_KEYS:
         return f"Error: sort_by must be one of {', '.join(playlist_sort.SORT_KEYS)}"
-    if _write_rail("sort") == "native":
+    is_api_id = playlist.startswith("p.") and playlist[2:].isalnum()
+    if _write_rail("sort") == "native" and not is_api_id:
         return _playlist_sort_native(playlist, sort_by, new_name, in_place, dry_run)
     return _playlist_sort_api(playlist, sort_by, new_name, in_place, dry_run)
 
@@ -5168,6 +5194,13 @@ def _playlist_sort_native(
     if resolved.error:
         return resolved.error
     label = resolved.label or playlist
+    if in_place and not resolved.persistent_id:
+        if resolved.fuzzy_match:
+            return _SORT_EXACT.format(query=playlist, name=label)
+        ok_names, names = asc.get_playlist_names()
+        same = sum(1 for n in names if n.lower() == label.lower()) if ok_names else 0
+        if same > 1:
+            return _same_name_error(label, same)
     src_id = resolved.persistent_id
     if not src_id:
         ok, src_id = asc.get_playlist_persistent_id(resolved.applescript_name or playlist)
@@ -5188,18 +5221,16 @@ def _playlist_sort_native(
     idx, msg = _sort_plan(rows, label, sort_by, dry_run)
     if msg:
         return msg
-    positions = [i + 1 for i in idx]
-    copy_name = new_name or (
-        f"{label} (backup before sort)" if in_place else f"{label} (sorted by {sort_by})"
-    )
+    fuzzy_info = _format_fuzzy_match(resolved.fuzzy_match)
+    copy_name = _sort_copy_name(label, sort_by, new_name, in_place)
     ok, copy_id = asc.create_playlist(copy_name, "")
     if not ok:
         return f"Error creating playlist: {_format_applescript_error(str(copy_id), 'create playlist')}"
-    ok, res = asc.copy_tracks_in_order(src_id, copy_id, positions, len(rows))
+    ok, res = asc.copy_tracks_in_order(src_id, copy_id, [i + 1 for i in idx], len(rows))
     if not ok:
         return (
             f"Error: created '{copy_name}' (ID: {copy_id}) but copying into it failed: "
-            f"{res}. '{label}' is unchanged."
+            f"{_format_applescript_error(str(res), 'copy tracks')}. '{label}' is unchanged."
         )
     copied, refused = res
     refused_note = ""
@@ -5214,34 +5245,48 @@ def _playlist_sort_native(
         )
         return (
             f"Created '{copy_name}' (ID: {copy_id}): {copied} of {len(rows)} songs from "
-            f"'{label}', sorted by {sort_by}. The original is unchanged.{refused_note}"
+            f"'{label}', sorted by {sort_by}. The original is unchanged.{refused_note}{fuzzy_info}"
         )
 
     # In place. The backup must be complete before the original is touched.
     if copied != len(rows):
-        return (
+        return _sort_failed(label, sort_by, copy_name, copy_id, (
             f"Error: the sorted backup '{copy_name}' (ID: {copy_id}) got {copied} of "
             f"{len(rows)} songs, so '{label}' was left unchanged rather than lose any."
             f"{refused_note} The sorted copy is kept; delete it if you don't want it."
-        )
-    keep = f" The sorted backup '{copy_name}' (ID: {copy_id}) has every song; it was kept."
+        ))
+    keep = (
+        f" The backup '{copy_name}' (ID: {copy_id}) has all {len(rows)} songs in sorted "
+        "order and was kept."
+    )
     ok, left = asc.clear_playlist(src_id)
     if not ok or left:
-        return f"Error: couldn't empty '{label}' to refill it ({left}).{keep}"
-    ok, res = asc.copy_playlist_tracks(copy_id, src_id)
-    landed = res[0] if ok else 0
-    if not ok or landed != len(rows):
-        return (
-            f"Error: refilling '{label}' from the backup put back {landed} of {len(rows)} "
-            f"songs.{keep} Copy the rest back from it, or delete '{label}' and rename "
-            "the backup."
+        now = asc.playlist_track_count(src_id)
+        state = f"{now} of its {len(rows)} songs are still in it" if now is not None else (
+            "it may be partly emptied"
         )
-    asc.delete_playlist_by_id(copy_id)
+        detail = _format_applescript_error(str(left), "empty playlist") if not ok else "songs remained"
+        return _sort_failed(label, sort_by, copy_name, copy_id, (
+            f"Error: couldn't empty '{label}' to refill it ({detail}); {state}.{keep}"
+        ))
+    ok, res = asc.copy_playlist_tracks(copy_id, src_id)
+    landed = res[0] if ok else asc.playlist_track_count(src_id)
+    if not ok or landed != len(rows):
+        got_back = "an unknown number" if landed is None else str(landed)
+        return _sort_failed(label, sort_by, copy_name, copy_id, (
+            f"Error: refilling '{label}' from the backup put back {got_back} of {len(rows)} "
+            f"songs.{keep} Check '{label}' before copying anything back, so nothing is "
+            "doubled."
+        ))
+    deleted, _ = asc.delete_playlist_by_id(copy_id)
     audit_log.log_action(
         "sort_playlist",
         {"playlist": label, "sort_by": sort_by, "in_place": True, "tracks": len(rows)},
     )
-    return f"Sorted '{label}' in place by {sort_by} ({len(rows)} songs). {_SORT_HOW}"
+    leftover = "" if deleted else (
+        f" The backup '{copy_name}' (ID: {copy_id}) couldn't be deleted; remove it yourself."
+    )
+    return f"Sorted '{label}' in place by {sort_by} ({len(rows)} songs). {_SORT_HOW}{leftover}"
 
 
 _API_ADD_BATCH = 100
@@ -5257,32 +5302,46 @@ def _api_add_in_order(pid: str, rows: list[dict]) -> tuple[bool, str]:
 
 
 def _api_order_matches(pid: str, rows: list[dict]) -> bool:
-    after = amp_api.get_tracks(pid)
-    return after is not None and [t["relationship_id"] for t in after] == [
-        r["relationship_id"] for r in rows
-    ]
+    """True once the playlist reads back in exactly this order. Apple's reads lag
+    writes, so a mismatch is re-read a few times before it counts."""
+    want = [r["relationship_id"] for r in rows]
+    for wait in (0, 1, 2, 4):
+        if wait:
+            time.sleep(wait)
+        after = amp_api.get_tracks(pid)
+        if after is not None and [t["relationship_id"] for t in after] == want:
+            return True
+    return False
 
 
 def _playlist_sort_api(
     playlist: str, sort_by: str, new_name: str, in_place: bool, dry_run: bool
 ) -> str:
+    if not _can_use_library_api():
+        return (
+            "Error: sorting over the web API needs the web sign-in. Run "
+            "`applemusic-mcp login`, then try again."
+        )
     if playlist.startswith("p.") and playlist[2:].isalnum():
         pid = playlist
     else:
         try:
-            pid, _ = _find_api_playlist_by_name(playlist)
+            pid, fuzzy = _find_api_playlist_by_name(playlist)
         except _SameNamePlaylists as exc:
             return str(exc)
-        pid = pid or amp_api.resolve_playlist_id(playlist, api_created_only=False)
+        if in_place and fuzzy:
+            return _SORT_EXACT.format(query=playlist, name=fuzzy.matched_name)
+        if not pid and not in_place:
+            pid = amp_api.resolve_playlist_id(playlist, api_created_only=False)
     if not pid:
         return _resolve_failure_msg(f"playlist {playlist!r} not found in your library")
     info = next((p for p in amp_api.list_playlists() if p.get("id") == pid), {})
     label = info.get("name") or playlist
     if in_place and not info.get("canEdit"):
         return (
-            f"Error: Apple doesn't allow '{label}' to be edited over the web API (it's an "
-            "Apple Music playlist, or one this sign-in can't write). Sort it as a copy "
-            "instead (leave in_place off)."
+            f"Error: Apple's web API can only rewrite playlists that were created over the "
+            f"API, and '{label}' wasn't (it was made in Music.app, or it's an Apple Music "
+            "playlist). Sort it as a copy instead, or sort it in place on a Mac."
         )
     rows = amp_api.get_tracks(pid)
     if rows is None:
@@ -5291,9 +5350,7 @@ def _playlist_sort_api(
     if msg:
         return msg
     ordered = [rows[i] for i in idx]
-    copy_name = new_name or (
-        f"{label} (backup before sort)" if in_place else f"{label} (sorted by {sort_by})"
-    )
+    copy_name = _sort_copy_name(label, sort_by, new_name, in_place)
     ok, copy_id = amp_api.create_playlist(copy_name)
     if not ok:
         return f"Error creating playlist: {copy_id}"
@@ -5313,23 +5370,33 @@ def _playlist_sort_api(
             f"by {sort_by}. The original is unchanged."
         )
 
-    keep = f" The sorted backup '{copy_name}' ({copy_id}) has every song; it was kept."
+    keep = (
+        f" The backup '{copy_name}' ({copy_id}) has all {len(rows)} songs in sorted order "
+        "and was kept."
+    )
     # Apple removes every copy of a song at once, so remove each id once.
     for rid in dict.fromkeys(r["relationship_id"] for r in rows):
         ok, err = amp_api.remove_track(pid, rid)
         if not ok:
-            return f"Error: couldn't empty '{label}' to refill it ({err}).{keep}"
+            return _sort_failed(label, sort_by, copy_name, copy_id, (
+                f"Error: couldn't empty '{label}' to refill it ({err}); it may be partly "
+                f"emptied.{keep}"
+            ))
     ok, err = _api_add_in_order(pid, ordered)
     if not ok or not _api_order_matches(pid, ordered):
-        return (
+        return _sort_failed(label, sort_by, copy_name, copy_id, (
             f"Error: refilling '{label}' from the backup didn't finish"
-            f"{f' ({err})' if err else ''}.{keep} Copy the songs back from it."
-        )
-    amp_api.delete_playlist(copy_id)
+            f"{f' ({err})' if err else ''}.{keep} Check '{label}' before copying anything "
+            "back, so nothing is doubled."
+        ))
+    deleted, _ = amp_api.delete_playlist(copy_id)
     audit_log.log_action(
         "sort_playlist", {"playlist": label, "sort_by": sort_by, "in_place": True, "via": "api"}
     )
-    return f"Sorted '{label}' in place by {sort_by} ({len(rows)} songs). {_SORT_HOW}"
+    leftover = "" if deleted else (
+        f" The backup '{copy_name}' ({copy_id}) couldn't be deleted; remove it yourself."
+    )
+    return f"Sorted '{label}' in place by {sort_by} ({len(rows)} songs). {_SORT_HOW}{leftover}"
 
 
 def _playlist_copy(source: str = "", new_name: str = "") -> str:

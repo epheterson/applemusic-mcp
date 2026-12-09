@@ -1839,11 +1839,18 @@ def move_to_root(item_name: str) -> tuple[bool, str]:
         set origName to name of targetPlaylist
         set tempName to origName & " _MOVING_"
         set newPlaylist to make new user playlist with properties {{name:tempName}}
-        try
-            repeat with t in tracks of targetPlaylist
+        set wanted to count of tracks of targetPlaylist
+        repeat with t in tracks of targetPlaylist
+            try
                 duplicate t to newPlaylist
-            end repeat
-        end try
+            end try
+        end repeat
+        -- Delete the original only if every song made it into the copy.
+        set got to count of tracks of newPlaylist
+        if got is not wanted then
+            delete newPlaylist
+            return "ERROR:Music.app copied " & got & " of " & wanted & " songs, so '" & origName & "' was left where it is (nothing lost)."
+        end if
         delete targetPlaylist
         set name of newPlaylist to origName
         return "Moved '" & origName & "' to top level (playlist recreated)"
@@ -5162,7 +5169,7 @@ def get_playlist_sort_rows(persistent_id: str) -> tuple[bool, Any]:
 
 
 # Tracks copied per osascript call when copying in a given order.
-_ORDERED_COPY_PAGE = 200
+_ORDERED_COPY_PAGE = 50
 
 
 def copy_tracks_in_order(
@@ -5274,3 +5281,15 @@ def delete_playlist_by_id(persistent_id: str) -> tuple[bool, str]:
     if output.startswith("ERROR:"):
         return False, output[6:]
     return success, output
+
+
+def playlist_track_count(persistent_id: str) -> Optional[int]:
+    """Number of tracks in the playlist with this persistent ID, or None."""
+    safe = _escape_for_applescript(persistent_id)
+    ok, out = run_applescript(
+        f'tell application "Music" to count tracks of (first playlist whose persistent ID is "{safe}")'
+    )
+    try:
+        return int(out) if ok else None
+    except ValueError:
+        return None

@@ -124,3 +124,13 @@ def test_moving_a_folder_is_refused_not_faked(monkeypatch):
     asc.move_to_folder("Chill", "Summer")
     assert "class of targetPlaylist is folder playlist" in seen[0]
     assert seen[0].index("class of targetPlaylist") < seen[0].index("move targetPlaylist")
+
+
+def test_move_to_root_keeps_the_original_when_the_copy_is_short(monkeypatch):
+    """A refused track used to stop the copy, and the original was deleted anyway."""
+    seen = _scripts(monkeypatch, "ERROR:x")
+    asc.move_to_root("Chill")
+    script = seen[0]
+    check = script.index("count of tracks of newPlaylist")
+    assert check < script.index("delete targetPlaylist")
+    assert "delete newPlaylist" in script
