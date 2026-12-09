@@ -1180,7 +1180,7 @@ class TestPlaylistMoveSubscription:
 class TestPlaylistCreateInFolder:
     def test_success_single_level_folder(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-        monkeypatch.setattr(server.asc, "create_folder", lambda name: (True, "f.fld"))
+        monkeypatch.setattr(server.asc, "create_folder_path", lambda path: (True, "f.fld"))
         monkeypatch.setattr(
             server.asc, "create_playlist", lambda name, desc="": (True, "PERSIST01")
         )
@@ -1200,16 +1200,31 @@ class TestPlaylistCreateInFolder:
         result = server._playlist_create_in_folder("My PL", "Summer/Chill")
         assert "Created" in result
 
+    def test_folder_failure_creates_no_playlist(self, monkeypatch):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(
+            server.asc, "create_folder_path", lambda path: (False, "AppleScript timed out")
+        )
+        created = []
+        monkeypatch.setattr(
+            server.asc,
+            "create_playlist",
+            lambda name, desc="": created.append(name) or (True, "PERSIST01"),
+        )
+        result = server._playlist_create_in_folder("My PL", "Summer")
+        assert result == "Error creating folder 'Summer': AppleScript timed out"
+        assert created == []
+
     def test_create_fails(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-        monkeypatch.setattr(server.asc, "create_folder", lambda name: (True, "f.fld"))
+        monkeypatch.setattr(server.asc, "create_folder_path", lambda path: (True, "f.fld"))
         monkeypatch.setattr(server.asc, "create_playlist", lambda name, desc="": (False, "error"))
         result = server._playlist_create_in_folder("My PL", "Summer")
         assert "Error" in result
 
     def test_move_fails_rolls_back(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-        monkeypatch.setattr(server.asc, "create_folder", lambda name: (True, "f.fld"))
+        monkeypatch.setattr(server.asc, "create_folder_path", lambda path: (True, "f.fld"))
         monkeypatch.setattr(
             server.asc, "create_playlist", lambda name, desc="": (True, "PERSIST01")
         )
@@ -2160,7 +2175,7 @@ class TestPlaylistDispatcher:
     def test_action_create_folder_and_name(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_engine", lambda: "native")
-        monkeypatch.setattr(server.asc, "create_folder", lambda name: (True, "f.fld1"))
+        monkeypatch.setattr(server.asc, "create_folder_path", lambda path: (True, "f.fld1"))
         monkeypatch.setattr(
             server.asc, "create_playlist", lambda name, desc="": (True, "PERSIST01")
         )
