@@ -1101,7 +1101,7 @@ def test_resolve_folder_path_applescript():
 
 
 def test_get_folder_tree(monkeypatch):
-    setrun(monkeypatch, const(True, "[Folder]\n  Child"))
+    setrun(monkeypatch, const(True, "F\tf1\t\tFolder\x1eP\tp1\tf1\tChild"))
     assert asc.get_folder_tree() == (True, "[Folder]\n  Child")
 
 
@@ -1110,7 +1110,7 @@ def test_create_folder_path(monkeypatch):
     r = setrun(monkeypatch, Recorder(True, "LEAF"))
     assert asc.create_folder_path("A") == (True, "LEAF")
     asc.create_folder_path("A/B")
-    assert "move targetFolder to parentFolder" in r.calls[-1]
+    assert "make new folder playlist at parentFolder" in r.calls[-1]
     refusal = "2 folders named A match; refusing to pick one. Rename one."
     setrun(monkeypatch, const(True, f"ERROR:{refusal}"))
     assert asc.create_folder_path("A/B") == (False, refusal)

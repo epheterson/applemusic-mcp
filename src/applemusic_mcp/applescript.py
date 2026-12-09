@@ -1593,7 +1593,12 @@ def _folder_path_applescript(path: str, *, create_missing: bool) -> str:
 {_RETHROW_IF_MUSIC_FAILED}
             end try
         end repeat"""
-            make += "\n            move targetFolder to parentFolder"
+            # `move <folder> to <folder>` reports success but doesn't stick, so
+            # a missing level is made inside its parent directly.
+            make = (
+                f"set targetFolder to make new folder playlist at parentFolder "
+                f'with properties {{name:"{part}"}}'
+            )
             not_found = f"Subfolder not found: {part}"
         remedy = "Use its full path or rename one." if len(parts) == 1 else "Rename one."
         refusal = f"folders named {part} match; refusing to pick one. {remedy}"
@@ -1607,7 +1612,19 @@ def _folder_path_applescript(path: str, *, create_missing: bool) -> str:
             set targetFolder to item 1 of matches
         end if"""
         )
-    return "\n".join(blocks)
+    script = "\n".join(blocks)
+    if len(parts) == 1 and _PERSISTENT_ID_RE.match(parts[0]):
+        # A folder's persistent ID, like the playlist inputs; a folder that
+        # happens to be named like an ID still resolves by name.
+        indented = "\n".join("    " + line if line else line for line in script.split("\n"))
+        script = f"""        set targetFolder to missing value
+        try
+            set targetFolder to first folder playlist whose persistent ID is "{parts[0]}"
+        end try
+        if targetFolder is missing value then
+{indented}
+        end if"""
+    return script
 
 
 def _resolve_folder_path_applescript(path: str) -> str:
@@ -1616,83 +1633,84 @@ def _resolve_folder_path_applescript(path: str) -> str:
 
 
 def get_folder_tree() -> tuple[bool, str]:
-    """Get the folder hierarchy as indented text (up to 3 levels deep).
+    """The folder hierarchy as indented text, at any depth.
 
-    Note: Currently hardcoded to display root folders, their immediate
-    subfolders, and playlists within those subfolders. Deeper nesting
-    is not shown in the tree output (though it can be created and
-    navigated via slash paths).
-
-    Returns:
-        Tuple of (success, indented tree string)
+    One script reads every folder and playlist with its parent's persistent ID;
+    the tree is built here. Matching parents by name put the playlists of one
+    folder under another folder of the same name.
     """
     script = """
     tell application "Music"
-        set output to ""
-        set allFolders to every folder playlist
-        set allPlaylists to (every user playlist) & (every subscription playlist)
-
-        -- Build tree: for each folder, list its children
-        repeat with f in allFolders
-            set fName to name of f
-            -- Check if this folder has a parent (is nested)
+        set rows to {}
+        set folderIDs to {}
+        repeat with f in (every folder playlist)
+            set fid to persistent ID of f
+            set end of folderIDs to fid
+            set pid to ""
             try
-                set pName to name of parent of f
-                -- Skip nested folders in top-level listing, they'll appear under parent
-            on error
-                -- Top-level folder
-                set output to output & "[" & fName & "]" & linefeed
-                -- List folder's direct children
-                repeat with p in allPlaylists
-                    try
-                        if name of parent of p is fName then
-                            set output to output & "  " & name of p & linefeed
-                        end if
-                    end try
-                end repeat
-                -- List nested folders
-                repeat with f2 in allFolders
-                    try
-                        if name of parent of f2 is fName then
-                            set output to output & "  [" & name of f2 & "]" & linefeed
-                            -- One more level deep
-                            repeat with p2 in allPlaylists
-                                try
-                                    if name of parent of p2 is name of f2 then
-                                        set output to output & "    " & name of p2 & linefeed
-                                    end if
-                                end try
-                            end repeat
-                        end if
-                    end try
-                end repeat
+                set pid to persistent ID of parent of f
             end try
+            set end of rows to "F" & tab & fid & tab & pid & tab & name of f
         end repeat
-
-        -- Top-level playlists (no parent folder)
-        repeat with p in allPlaylists
-            try
-                set pParent to parent of p
-                -- Has parent, skip (already listed under folder)
-            on error
-                -- Check it's not a folder itself
-                set isFolder to false
-                repeat with f in allFolders
-                    if name of f is name of p then
-                        set isFolder to true
-                        exit repeat
-                    end if
-                end repeat
-                if not isFolder then
-                    set output to output & name of p & linefeed
-                end if
-            end try
+        repeat with p in ((every user playlist) & (every subscription playlist))
+            set ppid to persistent ID of p
+            if folderIDs does not contain ppid then
+                set pid to ""
+                try
+                    set pid to persistent ID of parent of p
+                end try
+                set end of rows to "P" & tab & ppid & tab & pid & tab & name of p
+            end if
         end repeat
-
-        return output
+        -- Rows end with character id 30 (record separator), so a name with
+        -- a line break can't split a row.
+        set AppleScript's text item delimiters to (character id 30)
+        return rows as text
     end tell
     """
-    return run_applescript(script)
+    success, output = run_applescript(script)
+    if not success:
+        return success, output
+
+    folders: dict[str, str] = {}
+    children: dict[str, list[tuple[str, str, str]]] = {}
+    order: list[tuple[str, str, str, str]] = []
+    for line in output.split("\x1e"):
+        fields = line.split("\t", 3)
+        if len(fields) != 4:
+            continue
+        kind, item_id, parent_id, name = fields
+        name = " ".join(name.split("\n")).strip("\r")
+        order.append((kind, item_id, parent_id, name))
+        if kind == "F":
+            folders[item_id] = name
+    for kind, item_id, parent_id, name in order:
+        # A parent we can't see (shouldn't happen) is treated as top level.
+        key = parent_id if parent_id in folders else ""
+        children.setdefault(key, []).append((kind, item_id, name))
+
+    out: list[str] = []
+
+    def walk(folder_id: str, depth: int) -> None:
+        kids = children.get(folder_id, [])
+        pad = "  " * depth
+        for kind, _, name in kids:
+            if kind == "P":
+                out.append(pad + name)
+        for kind, item_id, name in kids:
+            if kind == "F":
+                out.append(f"{pad}[{name}]")
+                walk(item_id, depth + 1)
+
+    top = children.get("", [])
+    for kind, item_id, name in top:
+        if kind == "F":
+            out.append(f"[{name}]")
+            walk(item_id, 1)
+    for kind, _, name in top:
+        if kind == "P":
+            out.append(name)
+    return True, "\n".join(out)
 
 
 def create_folder_path(path: str) -> tuple[bool, str]:
@@ -1755,6 +1773,9 @@ def move_to_folder(item_name: str, folder_path: str) -> tuple[bool, str]:
     tell application "Music"
 {_resolve_folder_path_applescript(folder_path)}
 {_unambiguous_playlist_applescript(safe_item)}
+        -- Music reports success moving a folder into a folder, but the move
+        -- doesn't stick. Refuse rather than claim it worked.
+        if class of targetPlaylist is folder playlist then return "ERROR:Music.app can't move a folder into another folder by script. Drag it there in Music.app, or create the folder path you want and move the playlists into it."
         move targetPlaylist to targetFolder
         return "Moved '" & name of targetPlaylist & "' to folder '" & name of targetFolder & "'"
     end tell
