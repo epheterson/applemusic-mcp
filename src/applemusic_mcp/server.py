@@ -423,8 +423,9 @@ def _fuzzy_match_entity(
             partial_match_name = candidate_name
             break  # Take first partial match
 
-    # PASS 3: Fuzzy match (slowest - only if no exact/partial)
-    if partial_match is None:
+    # PASS 3: Fuzzy match (slowest - only if no exact/partial). A query that
+    # normalizes to nothing (emoji or symbols only) would match every name.
+    if partial_match is None and _normalize_for_match(query):
         normalized_variations, transformations = _normalize_with_tracking(query)
 
         for candidate in candidates:
@@ -10129,6 +10130,13 @@ def _playback_play(
         # A playlist that's already in the library plays from there: no UI
         # clicks on the catalog page, and it can't land on the wrong row.
         in_library = _library_playlist_for_link(url)
+        if in_library:
+            # Music.app plays by name: with two playlists of that name it could
+            # start the wrong one, so leave those to the catalog page.
+            ok_names, names = asc.get_playlist_names()
+            wanted = in_library.strip().lower()
+            if not ok_names or sum(1 for n in names if n.strip().lower() == wanted) != 1:
+                in_library = None
         if in_library:
             ok, msg = asc.play_playlist(in_library, shuffle)
             if ok:

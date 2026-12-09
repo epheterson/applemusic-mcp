@@ -43,3 +43,11 @@ def test_fuzzy_match_picks_the_right_japanese_playlist():
     assert matched == {"name": "夜に駆ける"}
     missing, _ = server._fuzzy_match_entity("アイドル", items, lambda x: x["name"])
     assert missing is None
+
+
+def test_emoji_only_query_does_not_match_anything():
+    """An emoji-only query normalizes to "", which used to fuzzy-match the first
+    candidate in pass 3."""
+    items = [{"name": "Chill"}, {"name": "Gym"}]
+    matched, _ = server._fuzzy_match_entity("🔥", items, lambda x: x["name"])
+    assert matched is None

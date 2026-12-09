@@ -46,3 +46,11 @@ def test_web_play_refuses(two_mixes):
     out = server._browser_play(wp, playlist="Mix")
     assert "p.AAA" in out
     wp.play_descriptor.assert_not_called()
+
+
+def test_swap_with_same_name_playlists_refuses_before_adding(two_mixes, monkeypatch):
+    added = []
+    monkeypatch.setattr(server, "_playlist_add", lambda *a, **k: added.append(1) or "Added")
+    out = server._playlist_swap("Mix", "New Song", "", "", "Old Song", False, None)
+    assert "p.AAA" in out and "p.BBB" in out
+    assert not added

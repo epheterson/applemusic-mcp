@@ -22,6 +22,7 @@ def lib(monkeypatch):
     monkeypatch.setattr(server.requests, "get", MagicMock(return_value=page))
     mock_asc = MagicMock()
     mock_asc.play_playlist.return_value = (True, "Playing playlist: Road Trip")
+    mock_asc.get_playlist_names.return_value = (True, ["Road Trip", "Gym"])
     mock_asc.open_catalog_and_play.return_value = (True, "Playing via catalog page")
     monkeypatch.setattr(server, "asc", mock_asc)
     return mock_asc
@@ -48,6 +49,14 @@ def test_playlist_not_in_library_uses_catalog_page(lib):
 
 def test_without_sign_in_uses_catalog_page(lib, monkeypatch):
     monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
+    server._playback_play(url="https://music.apple.com/us/playlist/road-trip/pl.u-abc")
+    lib.play_playlist.assert_not_called()
+    lib.open_catalog_and_play.assert_called_once()
+
+
+def test_link_to_a_duplicated_name_skips_the_shortcut(lib):
+    """Playing by name would pick whichever 'Road Trip' Music.app finds first."""
+    lib.get_playlist_names.return_value = (True, ["Road Trip", "road trip", "Gym"])
     server._playback_play(url="https://music.apple.com/us/playlist/road-trip/pl.u-abc")
     lib.play_playlist.assert_not_called()
     lib.open_catalog_and_play.assert_called_once()
