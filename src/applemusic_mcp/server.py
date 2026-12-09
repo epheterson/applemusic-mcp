@@ -9966,6 +9966,53 @@ def _catalog_miss_play(name: str, artist: str, url: str, reveal: bool) -> str:
     )
 
 
+_PLAYLIST_LINK_RE = re.compile(r"/playlist/(?:[^/?#]+/)?((?:pl|p)\.[A-Za-z0-9._-]+)")
+
+
+def _library_playlist_for_link(url: str) -> Optional[str]:
+    """The library playlist's name for a playlist link, when it's in the library.
+
+    A ``p.`` link is a library playlist; a ``pl.`` link is a catalog playlist,
+    which is in the library when a library playlist's playParams.globalId names
+    it. Needs the sign-in; returns None on any miss so the caller falls back."""
+    m = _PLAYLIST_LINK_RE.search(url)
+    if not m or not _can_use_library_api():
+        return None
+    wanted = m.group(1)
+    try:
+        headers = get_headers()
+        if wanted.startswith("p."):
+            r = requests.get(
+                f"{BASE_URL}/me/library/playlists/{wanted}",
+                headers=headers,
+                timeout=REQUEST_TIMEOUT,
+            )
+            data = r.json().get("data", []) if r.status_code == 200 else []
+            match = [pl for pl in data if pl.get("id") == wanted] or data[:1]
+        else:
+            match, offset = [], 0
+            while True:
+                r = requests.get(
+                    f"{BASE_URL}/me/library/playlists",
+                    headers=headers,
+                    params={"limit": 100, "offset": offset},
+                    timeout=REQUEST_TIMEOUT,
+                )
+                page = r.json().get("data", []) if r.status_code == 200 else []
+                match += [
+                    pl
+                    for pl in page
+                    if pl.get("attributes", {}).get("playParams", {}).get("globalId") == wanted
+                ]
+                if match or len(page) < 100:
+                    break
+                offset += 100
+    except Exception:
+        return None
+    name = match[0].get("attributes", {}).get("name") if match else None
+    return name or None
+
+
 def _playback_play(
     track: str = "",
     playlist: str = "",
@@ -9996,6 +10043,15 @@ def _playback_play(
         i_match = re.search(r"[?&]i=(\d+)", url)
         if i_match:
             track_name_hint = _catalog_song_name(i_match.group(1))
+
+        # A playlist that's already in the library plays from there: no UI
+        # clicks on the catalog page, and it can't land on the wrong row.
+        in_library = _library_playlist_for_link(url)
+        if in_library:
+            ok, msg = asc.play_playlist(in_library, shuffle)
+            if ok:
+                audit_log.log_action("play_url", {"url": url, "via": "library"})
+                return msg
 
         success, result = asc.open_catalog_and_play(
             url, shuffle=shuffle, track_name=track_name_hint
