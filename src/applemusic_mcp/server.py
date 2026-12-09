@@ -52,6 +52,7 @@ from . import __version__ as _pkg_version
 from . import paths
 from . import capabilities
 from . import macperms
+from . import playlist_sort
 
 # Check if AppleScript is available (macOS only)
 APPLESCRIPT_AVAILABLE = asc.is_available()
@@ -5113,6 +5114,224 @@ def _playlist_add(
         return f"Error: {str(e)}\n" + "\n".join(steps)
 
 
+_SORT_HOW = (
+    "How: Apple has no way to reorder a playlist, so the songs were copied in order to "
+    "a backup playlist, the original was emptied and refilled from it, checked, and the "
+    "backup deleted. Each song's date added to this playlist is now today, and the "
+    "change syncs to your devices and to anyone the playlist is shared with."
+)
+
+
+def _sort_plan(rows: list[dict], label: str, sort_by: str, dry_run: bool):
+    """(order, message): message is set when there's nothing to write."""
+    if not rows:
+        return None, f"'{label}' is empty — nothing to sort."
+    try:
+        idx = playlist_sort.order(rows, sort_by)
+    except ValueError as exc:
+        return None, f"Error: {exc}"
+    if idx == list(range(len(rows))):
+        return None, f"'{label}' is already sorted by {sort_by}; nothing changed."
+    if dry_run:
+        return None, (
+            f"Preview — '{label}' sorted by {sort_by} ({len(rows)} songs); nothing written:\n"
+            + playlist_sort.preview(rows, idx)
+        )
+    return idx, None
+
+
+def _playlist_sort(
+    playlist: str,
+    sort_by: str = "artist",
+    new_name: str = "",
+    in_place: bool = False,
+    dry_run: bool = False,
+) -> str:
+    """Sort a playlist: a sorted copy by default, or the original with in_place.
+
+    In place never empties the original until a complete sorted backup exists,
+    and keeps that backup whenever a later step fails."""
+    if not playlist:
+        return "Error: playlist is required for sort"
+    sort_by = (sort_by or "artist").strip().lower()
+    if sort_by not in playlist_sort.SORT_KEYS:
+        return f"Error: sort_by must be one of {', '.join(playlist_sort.SORT_KEYS)}"
+    if _write_rail("sort") == "native":
+        return _playlist_sort_native(playlist, sort_by, new_name, in_place, dry_run)
+    return _playlist_sort_api(playlist, sort_by, new_name, in_place, dry_run)
+
+
+def _playlist_sort_native(
+    playlist: str, sort_by: str, new_name: str, in_place: bool, dry_run: bool
+) -> str:
+    resolved = _resolve_playlist(playlist)
+    if resolved.error:
+        return resolved.error
+    label = resolved.label or playlist
+    src_id = resolved.persistent_id
+    if not src_id:
+        ok, src_id = asc.get_playlist_persistent_id(resolved.applescript_name or playlist)
+        if not ok:
+            return f"Error: {_format_applescript_error(str(src_id), 'find playlist')}"
+    ok, got = asc.get_playlist_sort_rows(src_id)
+    if not ok:
+        return f"Error: {_format_applescript_error(str(got), 'read playlist')}"
+    kind, rows = got
+    if in_place and kind != "user":
+        what = {"smart": "a smart playlist", "subscription": "an Apple Music playlist"}.get(
+            kind, "this kind of playlist"
+        )
+        return (
+            f"Error: '{label}' is {what}, which Music.app won't let anyone reorder. "
+            "Sort it as a copy instead (leave in_place off)."
+        )
+    idx, msg = _sort_plan(rows, label, sort_by, dry_run)
+    if msg:
+        return msg
+    positions = [i + 1 for i in idx]
+    copy_name = new_name or (
+        f"{label} (backup before sort)" if in_place else f"{label} (sorted by {sort_by})"
+    )
+    ok, copy_id = asc.create_playlist(copy_name, "")
+    if not ok:
+        return f"Error creating playlist: {_format_applescript_error(str(copy_id), 'create playlist')}"
+    ok, res = asc.copy_tracks_in_order(src_id, copy_id, positions, len(rows))
+    if not ok:
+        return (
+            f"Error: created '{copy_name}' (ID: {copy_id}) but copying into it failed: "
+            f"{res}. '{label}' is unchanged."
+        )
+    copied, refused = res
+    refused_note = ""
+    if refused:
+        shown = ", ".join(refused[:5]) + (f", +{len(refused) - 5} more" if len(refused) > 5 else "")
+        refused_note = f" Music.app wouldn't copy {len(refused)}: {shown}."
+    if not in_place:
+        audit_log.log_action(
+            "sort_playlist",
+            {"playlist": label, "sort_by": sort_by, "copy": copy_name, "tracks": copied},
+            undo_info={"playlist_name": copy_name, "playlist_id": copy_id},
+        )
+        return (
+            f"Created '{copy_name}' (ID: {copy_id}): {copied} of {len(rows)} songs from "
+            f"'{label}', sorted by {sort_by}. The original is unchanged.{refused_note}"
+        )
+
+    # In place. The backup must be complete before the original is touched.
+    if copied != len(rows):
+        return (
+            f"Error: the sorted backup '{copy_name}' (ID: {copy_id}) got {copied} of "
+            f"{len(rows)} songs, so '{label}' was left unchanged rather than lose any."
+            f"{refused_note} The sorted copy is kept; delete it if you don't want it."
+        )
+    keep = f" The sorted backup '{copy_name}' (ID: {copy_id}) has every song; it was kept."
+    ok, left = asc.clear_playlist(src_id)
+    if not ok or left:
+        return f"Error: couldn't empty '{label}' to refill it ({left}).{keep}"
+    ok, res = asc.copy_playlist_tracks(copy_id, src_id)
+    landed = res[0] if ok else 0
+    if not ok or landed != len(rows):
+        return (
+            f"Error: refilling '{label}' from the backup put back {landed} of {len(rows)} "
+            f"songs.{keep} Copy the rest back from it, or delete '{label}' and rename "
+            "the backup."
+        )
+    asc.delete_playlist_by_id(copy_id)
+    audit_log.log_action(
+        "sort_playlist",
+        {"playlist": label, "sort_by": sort_by, "in_place": True, "tracks": len(rows)},
+    )
+    return f"Sorted '{label}' in place by {sort_by} ({len(rows)} songs). {_SORT_HOW}"
+
+
+_API_ADD_BATCH = 100
+
+
+def _api_add_in_order(pid: str, rows: list[dict]) -> tuple[bool, str]:
+    for i in range(0, len(rows), _API_ADD_BATCH):
+        batch = [(r["relationship_id"], "library-songs") for r in rows[i : i + _API_ADD_BATCH]]
+        ok, msg = amp_api.add_tracks(pid, batch)
+        if not ok:
+            return False, msg
+    return True, ""
+
+
+def _api_order_matches(pid: str, rows: list[dict]) -> bool:
+    after = amp_api.get_tracks(pid)
+    return after is not None and [t["relationship_id"] for t in after] == [
+        r["relationship_id"] for r in rows
+    ]
+
+
+def _playlist_sort_api(
+    playlist: str, sort_by: str, new_name: str, in_place: bool, dry_run: bool
+) -> str:
+    if playlist.startswith("p.") and playlist[2:].isalnum():
+        pid = playlist
+    else:
+        try:
+            pid, _ = _find_api_playlist_by_name(playlist)
+        except _SameNamePlaylists as exc:
+            return str(exc)
+        pid = pid or amp_api.resolve_playlist_id(playlist, api_created_only=False)
+    if not pid:
+        return _resolve_failure_msg(f"playlist {playlist!r} not found in your library")
+    info = next((p for p in amp_api.list_playlists() if p.get("id") == pid), {})
+    label = info.get("name") or playlist
+    if in_place and not info.get("canEdit"):
+        return (
+            f"Error: Apple doesn't allow '{label}' to be edited over the web API (it's an "
+            "Apple Music playlist, or one this sign-in can't write). Sort it as a copy "
+            "instead (leave in_place off)."
+        )
+    rows = amp_api.get_tracks(pid)
+    if rows is None:
+        return _unreadable_playlist_msg(label)
+    idx, msg = _sort_plan(rows, label, sort_by, dry_run)
+    if msg:
+        return msg
+    ordered = [rows[i] for i in idx]
+    copy_name = new_name or (
+        f"{label} (backup before sort)" if in_place else f"{label} (sorted by {sort_by})"
+    )
+    ok, copy_id = amp_api.create_playlist(copy_name)
+    if not ok:
+        return f"Error creating playlist: {copy_id}"
+    ok, err = _api_add_in_order(copy_id, ordered)
+    if not ok or not _api_order_matches(copy_id, ordered):
+        return (
+            f"Error: the sorted copy '{copy_name}' ({copy_id}) didn't come out complete"
+            f"{f' ({err})' if err else ''}. '{label}' is unchanged."
+        )
+    if not in_place:
+        audit_log.log_action(
+            "sort_playlist",
+            {"playlist": label, "sort_by": sort_by, "copy": copy_name, "via": "api"},
+        )
+        return (
+            f"Created '{copy_name}' ({copy_id}): {len(rows)} songs from '{label}', sorted "
+            f"by {sort_by}. The original is unchanged."
+        )
+
+    keep = f" The sorted backup '{copy_name}' ({copy_id}) has every song; it was kept."
+    # Apple removes every copy of a song at once, so remove each id once.
+    for rid in dict.fromkeys(r["relationship_id"] for r in rows):
+        ok, err = amp_api.remove_track(pid, rid)
+        if not ok:
+            return f"Error: couldn't empty '{label}' to refill it ({err}).{keep}"
+    ok, err = _api_add_in_order(pid, ordered)
+    if not ok or not _api_order_matches(pid, ordered):
+        return (
+            f"Error: refilling '{label}' from the backup didn't finish"
+            f"{f' ({err})' if err else ''}.{keep} Copy the songs back from it."
+        )
+    amp_api.delete_playlist(copy_id)
+    audit_log.log_action(
+        "sort_playlist", {"playlist": label, "sort_by": sort_by, "in_place": True, "via": "api"}
+    )
+    return f"Sorted '{label}' in place by {sort_by} ({len(rows)} songs). {_SORT_HOW}"
+
+
 def _playlist_copy(source: str = "", new_name: str = "") -> str:
     """Internal: Copy playlist."""
     # Validate inputs
@@ -5409,8 +5628,10 @@ def playlist(
     verify: bool = True,
     auto_add: Optional[bool] = None,
     replace: str = "",
+    sort_by: str = "artist",
+    in_place: bool = False,
 ) -> str:
-    """Playlist and folder operations. Actions: list, folders (macOS — show the folder tree; folders are NOT in `list`), tracks, search, create, add, copy, move, path (macOS), remove, delete, rename. (move/remove/delete/rename work on every OS — via Music.app on macOS, via the web API on Windows/Linux. Only folders/path are macOS-only.) On macOS any playlist input also takes the playlist's ID from action='list' (16 hex characters), which picks exactly that one when names repeat. To find a playlist by name, use action='list' with filter='alice' (loose name match) rather than action='search', which searches the TRACKS inside a given playlist and needs a playlist param. action='tracks' returns one page: limit (default 500; 0 = every track) caps the tracks returned, offset pages through longer playlists, and the text header shows 'start-end of total' with a note when more remain; filter (loose match on track name or artist) is applied across the whole playlist, then paged. Folders support slash-separated paths (e.g. 'Summer/Chill/Deep'). Apple Music playlists in the library, such as 'Replay 2025', work here like any playlist; for the Replay stats or to add the Replay playlists, use library(action='replay'). For action='add', `track` accepts a song NAME, a catalog song id (a numeric id like '1440857781' — pins the EXACT edition, avoiding name/album version mismatches), or a library id; set auto_add=True to find tracks not already in the user's library — this is required to add catalog songs the user doesn't own. Note: adding a not-yet-owned catalog track to a Music.app-made playlist is two-step — it's added to the library over the API, then attached locally once iCloud syncs it down (usually seconds). If the sync is slow it may return "added to your library — re-run to attach"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes to the foreground as a last-resort sync nudge — expected, not a glitch. To SWAP one track for another, use action='add' with `replace`=<the old track to remove>: it adds the new track, confirms it actually persisted, and only THEN removes the old one — so if the add silently reverts (a Music.app bug), the old track is kept rather than lost."""
+    """Playlist and folder operations. Actions: list, folders (macOS — show the folder tree; folders are NOT in `list`), tracks, search, create, add, copy, sort, move, path (macOS), remove, delete, rename. (move/remove/delete/rename work on every OS — via Music.app on macOS, via the web API on Windows/Linux. Only folders/path are macOS-only.) On macOS any playlist input also takes the playlist's ID from action='list' (16 hex characters), which picks exactly that one when names repeat. To find a playlist by name, use action='list' with filter='alice' (loose name match) rather than action='search', which searches the TRACKS inside a given playlist and needs a playlist param. action='tracks' returns one page: limit (default 500; 0 = every track) caps the tracks returned, offset pages through longer playlists, and the text header shows 'start-end of total' with a note when more remain; filter (loose match on track name or artist) is applied across the whole playlist, then paged. Folders support slash-separated paths (e.g. 'Summer/Chill/Deep'). Apple Music playlists in the library, such as 'Replay 2025', work here like any playlist; for the Replay stats or to add the Replay playlists, use library(action='replay'). For action='add', `track` accepts a song NAME, a catalog song id (a numeric id like '1440857781' — pins the EXACT edition, avoiding name/album version mismatches), or a library id; set auto_add=True to find tracks not already in the user's library — this is required to add catalog songs the user doesn't own. Note: adding a not-yet-owned catalog track to a Music.app-made playlist is two-step — it's added to the library over the API, then attached locally once iCloud syncs it down (usually seconds). If the sync is slow it may return "added to your library — re-run to attach"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes to the foreground as a last-resort sync nudge — expected, not a glitch. To SWAP one track for another, use action='add' with `replace`=<the old track to remove>: it adds the new track, confirms it actually persisted, and only THEN removes the old one — so if the add silently reverts (a Music.app bug), the old track is kept rather than lost. action='sort' orders a playlist by sort_by ('artist' — then album, disc, track; 'album'; 'title'; 'year'). By default it writes a NEW sorted copy ('<name> (sorted by artist)', or new_name) and leaves the original untouched. in_place=True reorders the original itself, which is a little destructive: Apple offers no way to reorder a playlist, so it first writes the sorted copy as a backup, then empties the original and refills it from the backup in order, checks the result, and only then deletes the backup; if any step fails the backup is kept and named. Side effects of in_place: each song's 'date added' to that playlist becomes today, and the change syncs to the user's devices and to anyone the playlist is shared with. Smart and Apple Music playlists can only be sorted as a copy. dry_run=True previews the new order without writing. Tell the user which mode ran."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "list":
@@ -5468,6 +5689,8 @@ def playlist(
         return _playlist_add(playlist, track, album, artist, allow_duplicates, verify, auto_add)
     elif action == "copy":
         return _playlist_copy(source, new_name)
+    elif action == "sort":
+        return _playlist_sort(playlist or name, sort_by, new_name, in_place, dry_run)
     elif action == "remove":
         rail = _write_rail("remove")
         if rail == "web":

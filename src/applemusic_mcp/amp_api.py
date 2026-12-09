@@ -286,6 +286,11 @@ def get_tracks(playlist_id: str) -> Optional[list[dict]]:
                         "name": a.get("name", ""),
                         "artist": a.get("artistName", ""),
                         "catalog_id": pp.get("catalogId") or pp.get("id"),
+                        # For playlist(action='sort').
+                        "album": a.get("albumName", ""),
+                        "disc": a.get("discNumber") or 0,
+                        "track": a.get("trackNumber") or 0,
+                        "year": (a.get("releaseDate") or "")[:4],
                     }
                 )
             nxt = data.get("next")

@@ -5100,3 +5100,177 @@ def library_diff(before: dict, after: dict) -> dict:
         result["is_clean"] = False
 
     return result
+
+
+# --- playlist sort --------------------------------------------------------
+
+_SORT_ROWS_FIELDS = ("name", "artist", "album", "disc", "track", "year")
+
+
+def get_playlist_sort_rows(persistent_id: str) -> tuple[bool, Any]:
+    """The playlist's kind ("user", "smart" or "subscription") and one row per
+    track, in playlist order: {name, artist, album, disc, track, year}.
+
+    Each field is one Apple Event for the whole playlist, so this stays fast
+    on long playlists. Returns (True, (kind, rows)) or (False, error)."""
+    safe = _escape_for_applescript(persistent_id)
+    script = f"""
+    tell application "Music"
+        try
+            set p to first playlist whose persistent ID is "{safe}"
+        on error
+            return "ERROR:Playlist not found"
+        end try
+        set plKind to "user"
+        if class of p is subscription playlist then
+            set plKind to "subscription"
+        else if class of p is not user playlist then
+            set plKind to "other"
+        else if smart of p then
+            set plKind to "smart"
+        end if
+        set c to count of tracks of p
+        if c is 0 then return plKind
+        set f1 to name of every track of p
+        set f2 to artist of every track of p
+        set f3 to album of every track of p
+        set f4 to disc number of every track of p
+        set f5 to track number of every track of p
+        set f6 to year of every track of p
+        set rows to {{plKind}}
+        set us to (character id 31)
+        repeat with i from 1 to c
+            set end of rows to (item i of f1) & us & (item i of f2) & us & (item i of f3) & us & ((item i of f4) as text) & us & ((item i of f5) as text) & us & ((item i of f6) as text)
+        end repeat
+        set AppleScript's text item delimiters to (character id 30)
+        return rows as text
+    end tell
+    """
+    success, output = run_applescript(script)
+    if not success:
+        return False, output
+    if output.startswith("ERROR:"):
+        return False, output[6:]
+    kind, *lines = output.split("\x1e")
+    rows = []
+    for line in lines:
+        fields = line.split("\x1f")
+        if len(fields) != len(_SORT_ROWS_FIELDS):
+            return False, f"Unexpected reply from Music.app: {line[:80]}"
+        rows.append(dict(zip(_SORT_ROWS_FIELDS, fields)))
+    return True, (kind.strip(), rows)
+
+
+# Tracks copied per osascript call when copying in a given order.
+_ORDERED_COPY_PAGE = 200
+
+
+def copy_tracks_in_order(
+    source_id: str, dest_id: str, indices: list[int], expected_count: int
+) -> tuple[bool, Any]:
+    """Duplicate source tracks into dest in the order of ``indices`` (1-based
+    track positions in the source). Each page checks the source still has
+    ``expected_count`` tracks, since positions are only valid if it hasn't
+    changed. A track Music.app refuses is skipped and named.
+
+    Returns (True, (tracks_in_destination, refused_names)) or (False, error)."""
+    safe_source = _escape_for_applescript(source_id)
+    safe_dest = _escape_for_applescript(dest_id)
+    refused: list[str] = []
+    copied = 0
+    for start in range(0, len(indices), _ORDERED_COPY_PAGE):
+        page = indices[start : start + _ORDERED_COPY_PAGE]
+        listed = ", ".join(str(int(i)) for i in page)
+        script = f"""
+    tell application "Music"
+        try
+            set src to first playlist whose persistent ID is "{safe_source}"
+            set dest to first user playlist whose persistent ID is "{safe_dest}"
+        on error
+            return "ERROR:Playlist not found"
+        end try
+        if (count of tracks of src) is not {int(expected_count)} then return "ERROR:CHANGED"
+        set skipped to ""
+        repeat with i in {{{listed}}}
+            set n to contents of i
+            try
+                duplicate track n of src to dest
+            on error
+                try
+                    set skipped to skipped & linefeed & (name of track n of src)
+                on error
+                    set skipped to skipped & linefeed & "track " & n
+                end try
+            end try
+        end repeat
+        return ((count of tracks of dest) as text) & skipped
+    end tell
+    """
+        success, output = run_applescript(script)
+        if not success:
+            return False, output
+        if output == "ERROR:CHANGED":
+            return False, _PLAYLIST_CHANGED
+        if output.startswith("ERROR:"):
+            return False, output[6:]
+        header, *names = output.split("\n")
+        try:
+            copied = int(header)
+        except ValueError:
+            return False, f"Unexpected reply from Music.app: {output[:80]}"
+        refused.extend(names)
+    return True, (copied, refused)
+
+
+def clear_playlist(persistent_id: str) -> tuple[bool, Any]:
+    """Remove every track from a user playlist (the songs stay in the library),
+    in ranges from the end. Returns (True, tracks_left) or (False, error)."""
+    safe = _escape_for_applescript(persistent_id)
+    script = f"""
+    tell application "Music"
+        try
+            set p to first user playlist whose persistent ID is "{safe}"
+        on error
+            return "ERROR:Playlist not found"
+        end try
+        if smart of p then return "ERROR:Smart playlists can't be edited"
+        repeat 400 times
+            set n to count of tracks of p
+            if n is 0 then exit repeat
+            set a to n - 499
+            if a < 1 then set a to 1
+            delete (tracks a thru n of p)
+        end repeat
+        return (count of tracks of p) as text
+    end tell
+    """
+    success, output = run_applescript(script)
+    if not success:
+        return False, output
+    if output.startswith("ERROR:"):
+        return False, output[6:]
+    try:
+        return True, int(output)
+    except ValueError:
+        return False, f"Unexpected reply from Music.app: {output[:80]}"
+
+
+def delete_playlist_by_id(persistent_id: str) -> tuple[bool, str]:
+    """Delete exactly the user playlist with this persistent ID; no name fallback."""
+    safe = _escape_for_applescript(persistent_id)
+    script = f"""
+    tell application "Music"
+        try
+            set p to first user playlist whose persistent ID is "{safe}"
+        on error
+            return "ERROR:Playlist not found"
+        end try
+        set nm to name of p
+        delete p
+        return "Deleted playlist: " & nm
+    end tell
+    """
+    success, output = run_applescript(script)
+    if output.startswith("ERROR:"):
+        return False, output[6:]
+    return success, output

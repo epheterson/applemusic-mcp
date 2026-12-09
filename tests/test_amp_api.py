@@ -459,9 +459,10 @@ def test_get_tracks_paginates_and_shapes():
         status=200,
     )
     out = amp_api.get_tracks("p.1")
+    blank = {"album": "", "disc": 0, "track": 0, "year": ""}
     assert out == [
-        {"relationship_id": "i.REL1", "name": "Song1", "artist": "Artist1", "catalog_id": "c1"},
-        {"relationship_id": "i.REL2", "name": "Song2", "artist": "", "catalog_id": "c2"},
+        {"relationship_id": "i.REL1", "name": "Song1", "artist": "Artist1", "catalog_id": "c1", **blank},
+        {"relationship_id": "i.REL2", "name": "Song2", "artist": "", "catalog_id": "c2", **blank},
     ]
     assert "amp-api.music.apple.com/v1/me/library/playlists/p.1/tracks?offset=100" in (
         responses.calls[1].request.url

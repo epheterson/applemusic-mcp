@@ -1,0 +1,297 @@
+"""playlist(action='sort'): a sorted copy by default; in_place rewrites the
+original only after a verified sorted backup exists, and keeps that backup if
+anything goes wrong."""
+
+import pytest
+
+from applemusic_mcp import playlist_sort, server
+
+
+def _row(name, artist="", album="", disc=1, track=1, year=0):
+    return {"name": name, "artist": artist, "album": album, "disc": disc, "track": track, "year": year}
+
+
+class TestOrder:
+    def test_artist_then_album_then_track(self):
+        rows = [
+            _row("Hot 2", "LE SSERAFIM", "HOT", track=2),
+            _row("Crazy 3", "LE SSERAFIM", "CRAZY", track=3),
+            _row("Hot 1", "LE SSERAFIM", "HOT", track=1),
+            _row("Arrival", "ABBA", "Arrival"),
+        ]
+        assert playlist_sort.order(rows, "artist") == [3, 1, 2, 0]
+
+    def test_ignores_case_and_a_leading_the_and_keeps_ties(self):
+        rows = [_row("x", "The Beatles"), _row("x", "beatles"), _row("m", "ABBA")]
+        assert playlist_sort.order(rows, "artist") == [2, 0, 1]
+
+    def test_blank_values_go_last(self):
+        rows = [_row("x", ""), _row("y", "ABBA", ""), _row("z", "ABBA", "Arrival")]
+        assert playlist_sort.order(rows, "artist") == [2, 1, 0]
+
+    def test_title_album_and_year(self):
+        rows = [
+            _row("B", "X", "Two", year=1999),
+            _row("a", "Y", "One", year=0),
+            _row("C", "Z", "One", year=1980),
+        ]
+        assert playlist_sort.order(rows, "title") == [1, 0, 2]
+        assert playlist_sort.order(rows, "album") == [1, 2, 0]
+        assert playlist_sort.order(rows, "year") == [2, 0, 1]  # unknown year last
+
+    def test_unknown_key_is_rejected(self):
+        with pytest.raises(ValueError):
+            playlist_sort.order([], "mood")
+
+
+class FakeMusic:
+    """Music.app playlists as {persistent_id: {"name", "kind", "tracks": [row,...]}}."""
+
+    def __init__(self, tracks, kind="user"):
+        self.pl = {"SRC": {"name": "Mix", "kind": kind, "tracks": list(tracks)}}
+        self.n = 0
+        self.fail = set()  # step names that fail
+
+    def sort_rows(self, pid):
+        p = self.pl.get(pid)
+        if not p:
+            return False, "Playlist not found"
+        return True, (p["kind"], [dict(t) for t in p["tracks"]])
+
+    def create(self, name, desc=""):
+        if "create" in self.fail:
+            return False, "boom"
+        self.n += 1
+        pid = f"NEW{self.n}"
+        self.pl[pid] = {"name": name, "kind": "user", "tracks": []}
+        return True, pid
+
+    def copy_in_order(self, src, dest, indices, expected):
+        if "copy_in_order" in self.fail:
+            return False, "copy broke"
+        s = self.pl[src]["tracks"]
+        if len(s) != expected:
+            return False, "changed"
+        refused = []
+        for i in indices:
+            if s[i - 1]["name"] == "Refused":
+                refused.append("Refused")
+                continue
+            self.pl[dest]["tracks"].append(dict(s[i - 1]))
+        return True, (len(self.pl[dest]["tracks"]), refused)
+
+    def clear(self, pid):
+        if "clear" in self.fail:
+            return False, "clear broke"
+        self.pl[pid]["tracks"] = []
+        return True, 0
+
+    def copy_all(self, src, dest):
+        if "copy_all" in self.fail:
+            self.pl[dest]["tracks"] = self.pl[src]["tracks"][:1]
+            return True, (1, len(self.pl[src]["tracks"]), [])
+        self.pl[dest]["tracks"] = [dict(t) for t in self.pl[src]["tracks"]]
+        n = len(self.pl[dest]["tracks"])
+        return True, (n, n, [])
+
+    def delete(self, pid):
+        self.pl.pop(pid)
+        return True, "Deleted"
+
+
+UNSORTED = [_row("b", "B"), _row("z", "A", "Album A", track=2), _row("a", "A", "Album A", track=1)]
+
+
+@pytest.fixture
+def music(monkeypatch):
+    def make(tracks=UNSORTED, kind="user"):
+        fake = FakeMusic(tracks, kind)
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server, "_write_rail", lambda op: "native")
+        monkeypatch.setattr(
+            server,
+            "_resolve_playlist",
+            lambda p: server.ResolvedPlaylist(raw_input=p, applescript_name="Mix", persistent_id="SRC"),
+        )
+        monkeypatch.setattr(server.asc, "get_playlist_sort_rows", fake.sort_rows)
+        monkeypatch.setattr(server.asc, "create_playlist", fake.create)
+        monkeypatch.setattr(server.asc, "copy_tracks_in_order", fake.copy_in_order)
+        monkeypatch.setattr(server.asc, "clear_playlist", fake.clear)
+        monkeypatch.setattr(server.asc, "copy_playlist_tracks", fake.copy_all)
+        monkeypatch.setattr(server.asc, "delete_playlist_by_id", fake.delete)
+        monkeypatch.setattr(server.audit_log, "log_action", lambda *a, **k: None)
+        return fake
+
+    return make
+
+
+def names(fake, pid):
+    return [t["name"] for t in fake.pl[pid]["tracks"]]
+
+
+def test_default_makes_a_sorted_copy_and_leaves_the_original(music):
+    fake = music()
+    out = server._playlist_sort("Mix")
+    assert names(fake, "SRC") == ["b", "z", "a"]
+    assert names(fake, "NEW1") == ["a", "z", "b"]
+    assert fake.pl["NEW1"]["name"] == "Mix (sorted by artist)"
+    assert "original is unchanged" in out.lower()
+
+
+def test_new_name_is_used(music):
+    fake = music()
+    server._playlist_sort("Mix", sort_by="title", new_name="Mix A-Z")
+    assert fake.pl["NEW1"]["name"] == "Mix A-Z"
+    assert names(fake, "NEW1") == ["a", "b", "z"]
+
+
+def test_dry_run_writes_nothing(music):
+    fake = music()
+    out = server._playlist_sort("Mix", dry_run=True)
+    assert list(fake.pl) == ["SRC"]
+    assert "1. A — Album A — a" in out and "nothing written" in out.lower()
+
+
+def test_already_sorted_is_a_noop(music):
+    fake = music([UNSORTED[2], UNSORTED[1], UNSORTED[0]])
+    out = server._playlist_sort("Mix", in_place=True)
+    assert list(fake.pl) == ["SRC"] and "already sorted" in out
+
+
+def test_in_place_reorders_and_removes_the_backup(music):
+    fake = music()
+    out = server._playlist_sort("Mix", in_place=True)
+    assert names(fake, "SRC") == ["a", "z", "b"]
+    assert list(fake.pl) == ["SRC"]
+    # The tool says how, and what changes.
+    assert "backup" in out and "date added" in out.lower()
+
+
+def test_in_place_refused_track_leaves_the_original_alone(music):
+    fake = music(UNSORTED + [_row("Refused", "C")])
+    out = server._playlist_sort("Mix", in_place=True)
+    assert names(fake, "SRC") == ["b", "z", "a", "Refused"]
+    assert "NEW1" in fake.pl and "Refused" in out and "unchanged" in out.lower()
+
+
+def test_in_place_refill_failure_keeps_the_backup(music):
+    fake = music()
+    fake.fail.add("copy_all")
+    out = server._playlist_sort("Mix", in_place=True)
+    assert names(fake, "NEW1") == ["a", "z", "b"]  # backup kept, complete
+    assert "NEW1" in out and out.startswith("Error")
+
+
+def test_in_place_clear_failure_keeps_the_backup(music):
+    fake = music()
+    fake.fail.add("clear")
+    out = server._playlist_sort("Mix", in_place=True)
+    assert "NEW1" in fake.pl and out.startswith("Error") and "NEW1" in out
+
+
+def test_smart_playlist_can_only_be_copied(music):
+    fake = music(kind="smart")
+    out = server._playlist_sort("Mix", in_place=True)
+    assert out.startswith("Error") and "smart" in out.lower()
+    assert list(fake.pl) == ["SRC"]
+
+
+def test_empty_playlist(music):
+    music([])
+    assert "empty" in server._playlist_sort("Mix").lower()
+
+
+class FakeWeb:
+    """amp_api playlists as {id: {"name", "canEdit", "tracks": [row,...]}}; each row
+    has relationship_id. Apple's remove takes every copy of an id."""
+
+    def __init__(self, tracks, can_edit=True):
+        self.pl = {"p.SRC": {"name": "Mix", "canEdit": can_edit, "tracks": list(tracks)}}
+        self.n = 0
+        self.fail = set()
+
+    def list_playlists(self):
+        return [{"id": k, "name": v["name"], "canEdit": v["canEdit"]} for k, v in self.pl.items()]
+
+    def get_tracks(self, pid):
+        return [dict(t) for t in self.pl[pid]["tracks"]] if pid in self.pl else None
+
+    def create_playlist(self, name, description=""):
+        self.n += 1
+        pid = f"p.NEW{self.n}"
+        self.pl[pid] = {"name": name, "canEdit": True, "tracks": []}
+        return True, pid
+
+    def add_tracks(self, pid, items):
+        if "add" in self.fail and pid == "p.SRC":
+            return False, "HTTP 500"
+        by_id = {t["relationship_id"]: t for p in self.pl.values() for t in p["tracks"]}
+        by_id.update({t["relationship_id"]: t for t in self.original})
+        for rid, _type in items:
+            self.pl[pid]["tracks"].append(dict(by_id[rid]))
+        return True, f"Added {len(items)}"
+
+    def remove_track(self, pid, rid):
+        self.pl[pid]["tracks"] = [t for t in self.pl[pid]["tracks"] if t["relationship_id"] != rid]
+        return True, "Removed"
+
+    def delete_playlist(self, pid):
+        self.pl.pop(pid)
+        return True, "Deleted"
+
+
+def _wrow(rid, name, artist, album="", track=1):
+    r = _row(name, artist, album, track=track)
+    r["relationship_id"] = rid
+    return r
+
+
+WEB_UNSORTED = [_wrow("i.1", "b", "B"), _wrow("i.2", "z", "A", "Al", 2), _wrow("i.3", "a", "A", "Al", 1)]
+
+
+@pytest.fixture
+def web(monkeypatch):
+    def make(tracks=WEB_UNSORTED, can_edit=True):
+        fake = FakeWeb(tracks, can_edit)
+        fake.original = list(tracks)
+        monkeypatch.setattr(server, "_write_rail", lambda op: "web")
+        monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda n: ("p.SRC", None))
+        for fn in ("list_playlists", "get_tracks", "create_playlist", "add_tracks", "remove_track", "delete_playlist"):
+            monkeypatch.setattr(server.amp_api, fn, getattr(fake, fn))
+        monkeypatch.setattr(server.audit_log, "log_action", lambda *a, **k: None)
+        return fake
+
+    return make
+
+
+def wnames(fake, pid):
+    return [t["name"] for t in fake.pl[pid]["tracks"]]
+
+
+def test_web_copy(web):
+    fake = web()
+    out = server._playlist_sort("Mix")
+    assert wnames(fake, "p.NEW1") == ["a", "z", "b"] and wnames(fake, "p.SRC") == ["b", "z", "a"]
+    assert "original is unchanged" in out.lower()
+
+
+def test_web_in_place_with_a_repeated_song(web):
+    rows = WEB_UNSORTED + [dict(WEB_UNSORTED[0])]  # "b" twice, same id
+    fake = web(rows)
+    out = server._playlist_sort("Mix", in_place=True)
+    assert wnames(fake, "p.SRC") == ["a", "z", "b", "b"]
+    assert "p.NEW1" not in fake.pl and "backup" in out
+
+
+def test_web_in_place_refill_failure_keeps_backup(web):
+    fake = web()
+    fake.fail.add("add")
+    out = server._playlist_sort("Mix", in_place=True)
+    assert out.startswith("Error") and "p.NEW1" in out
+    assert wnames(fake, "p.NEW1") == ["a", "z", "b"]
+
+
+def test_web_in_place_needs_an_editable_playlist(web):
+    fake = web(can_edit=False)
+    out = server._playlist_sort("Mix", in_place=True)
+    assert out.startswith("Error") and list(fake.pl) == ["p.SRC"]
