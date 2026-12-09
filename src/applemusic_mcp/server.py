@@ -5665,6 +5665,41 @@ def library(
         return f"Unknown action: {action}. Use: search, add, recently_played, recently_added, replay, browse, favorites, rate, remove, snapshot"
 
 
+def _library_search_by_words(query: str, headers: dict, limit: int) -> list[dict]:
+    """Retry for "title artist" queries, which Apple's library search answers
+    with nothing. Search the two longest words, keeping rows where every word
+    appears in the title, artist or album. At most two extra requests, only
+    after an empty result. (From zongwei-tang's fork.)"""
+    words = [w for w in query.split() if w.strip()]
+    if len(words) < 2:
+        return []
+
+    def every_word(song: dict) -> bool:
+        a = song.get("attributes", {})
+        text = " ".join([a.get("name", ""), a.get("artistName", ""), a.get("albumName", "")])
+        return all(_loose_contains(w, text) for w in words)
+
+    for anchor in sorted(dict.fromkeys(words), key=len, reverse=True)[:2]:
+        try:
+            r = requests.get(
+                f"{BASE_URL}/me/library/search",
+                headers=headers,
+                params={"term": anchor, "types": "library-songs", "limit": 25},
+                timeout=REQUEST_TIMEOUT,
+            )
+            if r.status_code != 200:
+                continue
+            rows = r.json().get("results", {}).get("library-songs", {}).get("data", [])
+        except capabilities.CapabilityDenied:
+            raise
+        except Exception:
+            continue
+        hits = [song for song in rows if every_word(song)]
+        if hits:
+            return hits[: max(limit, 1)]
+    return []
+
+
 def _library_search(
     query: str,
     types: str = "songs",
@@ -5790,6 +5825,8 @@ def _library_search(
         data = response.json()
 
         songs = data.get("results", {}).get("library-songs", {}).get("data", [])
+        if not songs and offset == 0:
+            songs = _library_search_by_words(query, headers, limit)
         if not songs:
             msg = "No songs found"
             if asc_error:
