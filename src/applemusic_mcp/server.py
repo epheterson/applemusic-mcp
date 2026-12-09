@@ -1634,7 +1634,10 @@ def _playlist_add_api(
     if playlist.startswith("p.") and len(playlist) > 2 and playlist[2:].isalnum():
         pid = playlist
     else:
-        pid, fuzzy = _find_api_playlist_by_name(playlist)
+        try:
+            pid, fuzzy = _find_api_playlist_by_name(playlist)
+        except _SameNamePlaylists as exc:
+            return str(exc)
         if not pid:
             pid = amp_api.resolve_playlist_id(playlist, api_created_only=False)
     if not pid:
@@ -1871,7 +1874,10 @@ def _browser_play(
         ok, msg = wp.play_url(url, shuffle)
         return msg if ok else f"Error: {msg}"
     if playlist:
-        pid, _ = _find_api_playlist_by_name(playlist)
+        try:
+            pid, _ = _find_api_playlist_by_name(playlist)
+        except _SameNamePlaylists as exc:
+            return str(exc)
         if not pid:
             pid = amp_api.resolve_playlist_id(playlist, api_created_only=False)
         if not pid:
@@ -2029,6 +2035,16 @@ def _detect_id_type(id_str: str) -> str:
         return "unknown"
 
 
+class _SameNamePlaylists(Exception):
+    """Several library playlists are named exactly the same: refuse to pick."""
+
+    def __init__(self, name: str, ids: list[str]):
+        super().__init__(
+            f"Error: {len(ids)} playlists in your library are named {name!r}; "
+            f"refusing to pick one. Pass one's ID instead: {', '.join(ids)}."
+        )
+
+
 def _find_api_playlist_by_name(name: str) -> tuple[str | None, FuzzyMatchResult | None]:
     """Find API playlist ID by name with fuzzy matching.
 
@@ -2075,14 +2091,24 @@ def _find_api_playlist_by_name(name: str) -> tuple[str | None, FuzzyMatchResult 
         def playlist_name_extractor(pl: dict) -> str:
             return pl.get("attributes", {}).get("name", "")
 
-        matched, fuzzy_result = _fuzzy_match_entity(name, all_playlists, playlist_name_extractor)
-
-        if matched:
-            return matched.get("id"), fuzzy_result
+        wanted = name.strip().lower()
+        same = [
+            pl.get("id", "")
+            for pl in all_playlists
+            if playlist_name_extractor(pl).strip().lower() == wanted
+        ]
+        if len(same) < 2:
+            matched, fuzzy_result = _fuzzy_match_entity(
+                name, all_playlists, playlist_name_extractor
+            )
+            if matched:
+                return matched.get("id"), fuzzy_result
 
     except Exception:
-        pass  # Fall back to AppleScript
+        return None, None  # Fall back to AppleScript
 
+    if len(same) > 1:
+        raise _SameNamePlaylists(name, same)
     return None, None
 
 
@@ -2154,7 +2180,10 @@ def _resolve_playlist(playlist: str) -> ResolvedPlaylist:
             )
 
     # User provided a name - try to find API ID first (faster than AppleScript)
-    api_id, fuzzy_match = _find_api_playlist_by_name(playlist)
+    try:
+        api_id, fuzzy_match = _find_api_playlist_by_name(playlist)
+    except _SameNamePlaylists as exc:
+        return ResolvedPlaylist(raw_input=playlist, error=str(exc))
 
     # A loose API match must not beat an exact Music.app name: Music.app's own
     # playlists (e.g. "Music") aren't in the API listing, so "Music" would
