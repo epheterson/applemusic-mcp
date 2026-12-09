@@ -1524,7 +1524,38 @@ def _playlist_remove_api(playlist: str, track: str, artist: str = "") -> str:
             )
         return f"Error: remove failed for {track!r}: {msg}"
     audit_log.log_action("remove_track", {"playlist": playlist, "track": track, "via": "api"})
-    out = f"Removed {chosen['name']} - {chosen['artist']} from {playlist!r}"
+
+    # Every copy of a song in a playlist shares its library-song id, and Apple's
+    # delete removes all of them. Removing one copy of a song that appears twice
+    # must not cost the other, so put the extras back. (From zongwei-tang's fork.)
+    rid = chosen["relationship_id"]
+    copies = sum(1 for t in tracks if t["relationship_id"] == rid)
+    restore_note = ""
+    if copies > 1:
+        restored = 0
+        for _ in range(copies - 1):
+            ok_add, _msg = amp_api.add_tracks(pid, [(rid, "library-songs")])
+            restored += 1 if ok_add else 0
+        after = amp_api.get_tracks(pid)
+        left = None if after is None else sum(1 for t in after if t["relationship_id"] == rid)
+        if left == copies - 1:
+            restore_note = (
+                f"\n(It was in the playlist {copies} times. Apple removes every copy at once, "
+                f"so the other {copies - 1} {'was' if copies == 2 else 'were'} added back, "
+                "now at the end of the playlist.)"
+            )
+        else:
+            shown = "unknown" if left is None else str(left)
+            return (
+                f"Warning: removed {chosen['name']} - {chosen['artist']} from {playlist!r}, "
+                f"but it was there {copies} times and Apple removes every copy at once. "
+                f"Re-adding the other {copies - 1} left {shown} in the playlist "
+                f"({restored} re-add(s) succeeded). Check it with playlist(action='tracks')."
+            )
+
+    out = f"Removed {chosen['name']} - {chosen['artist']} from {playlist!r}{restore_note}"
+    # Other copies of the same song are handled above; count different songs only.
+    others = len({t["relationship_id"] for t in matches} - {rid}) if others else 0
     if others:
         out += (
             f"\n({others} other track(s) also matched {track!r} — only that one was "
