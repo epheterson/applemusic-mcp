@@ -2548,3 +2548,17 @@ def test_no_script_asks_system_events_whether_music_runs():
 
     src = inspect.getsource(asc)
     assert "processes whose name" not in src and "name of processes" not in src
+
+
+def test_copy_playlist_tracks_unclear_stop_copies_one_by_one(monkeypatch):
+    """When a repeated track hides where a refused range copy stopped, the
+    copy takes back what that attempt added and copies the next stretch one
+    track at a time, instead of skipping the rest of the 500-track range."""
+    recorder = setrun(monkeypatch, Recorder(True, "1,1"))
+    asc.copy_playlist_tracks("PL", "ABC")
+    script = code_only(recorder.calls[0])
+    assert 'set skipped to skipped & linefeed & "tracks " & pos' not in script
+    unclear = script[script.index("if stopAt is 0 then") :]
+    assert "delete track k of destPlaylist" in unclear
+    assert "duplicate track j of targetPlaylist to destPlaylist" in unclear
+    assert unclear.index("delete track k") < unclear.index("duplicate track j")

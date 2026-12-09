@@ -986,6 +986,8 @@ _TOTAL_LINE = re.compile(r"total:(\d+)")
 # about a second; the whole playlist in one call can hit the 30s osascript
 # timeout on a 10k+ track playlist.
 _PLAYLIST_PAGE_SIZE = 500
+# Tracks copied one at a time when a refused range copy's stop point is unclear.
+_ONE_BY_ONE_STRETCH = 50
 
 
 def _clamp_track_offset(offset: int) -> Optional[int]:
@@ -1453,6 +1455,7 @@ def copy_playlist_tracks(source_id: str, dest_id: str) -> tuple[bool, Any]:
                     -- some tracks without an error.)
                     set countNow to count of tracks of destPlaylist
                     set landed to countNow - countBefore
+                    set oneByOne to false
                     if landed > 0 then
                         set lastID to persistent ID of track countNow of destPlaylist
                         -- `as list`: a one-track range gives a bare string otherwise
@@ -1471,16 +1474,35 @@ def copy_playlist_tracks(source_id: str, dest_id: str) -> tuple[bool, Any]:
                         end repeat
                         if hits > 1 then set stopAt to 0
                         if stopAt is 0 then
-                            -- Can't tell where it stopped: guessing could copy
-                            -- tracks twice, so skip the rest of the range and
-                            -- name it instead.
-                            set skipped to skipped & linefeed & "tracks " & pos & "-" & endPos
-                            set pos to endPos + 1
+                            -- Can't tell where it stopped, and guessing could
+                            -- copy tracks twice. Take back what this attempt
+                            -- added, then copy the next stretch one track at a
+                            -- time, which shows exactly which one is refused.
+                            -- (A stretch, not the whole range: single copies
+                            -- are slow, and the range copy resumes after it.)
+                            repeat with k from countNow to (countBefore + 1) by -1
+                                delete track k of destPlaylist
+                            end repeat
+                            set singleEnd to pos + {_ONE_BY_ONE_STRETCH - 1}
+                            if singleEnd > endPos then set singleEnd to endPos
+                            repeat with j from pos to singleEnd
+                                try
+                                    duplicate track j of targetPlaylist to destPlaylist
+                                on error
+                                    try
+                                        set skipped to skipped & linefeed & (name of track j of targetPlaylist)
+                                    on error
+                                        set skipped to skipped & linefeed & "track " & j
+                                    end try
+                                end try
+                            end repeat
+                            set pos to singleEnd + 1
+                            set oneByOne to true
                         else
                             set pos to pos + stopAt
                         end if
                     end if
-                    if pos is less than or equal to endPos then
+                    if not oneByOne and pos is less than or equal to endPos then
                         try
                             set skipped to skipped & linefeed & (name of track pos of targetPlaylist)
                         on error
