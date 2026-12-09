@@ -613,7 +613,7 @@ so you only find out by getting blocked.
 
 | Token | Practical ceiling | Notes |
 |---|---|---|
-| Your own developer token (`login --dev`, your `.p8`) | ~3600 requests/hour, Apple's documented figure | Your quota alone |
+| Your own developer token (`login --dev`, your `.p8`) | Apple doesn't publish the number; it's per developer token, and going over returns 429 for a while | Your quota alone |
 | Apple's public web-player token (plain `login`, tokenless/Safari path) | a few hundred/hour, measured | Shared, not per-user — the ceiling is far lower and not yours to spend |
 
 Consequences that bite:
