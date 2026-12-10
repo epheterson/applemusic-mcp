@@ -52,6 +52,7 @@ from . import __version__ as _pkg_version
 from . import paths
 from . import capabilities
 from . import macperms
+from . import playlist_sort
 
 # Check if AppleScript is available (macOS only)
 APPLESCRIPT_AVAILABLE = asc.is_available()
@@ -219,13 +220,16 @@ def _normalize_for_match(s: Optional[str]) -> str:
     # None-safe: callers pass values straight from .get()/optional fields.
     if not s:
         return ""
+    # 0. NFKC: full-width Latin and digits to ASCII ("ＡＢＣ１" → "ABC1"),
+    #    half-width kana to full-width.
+    s = unicodedata.normalize("NFKC", s)
     # 1. Lowercase and strip
     s = s.lower().strip()
-    # 2. Fold diacritics (café → cafe) BEFORE stripping non-ASCII below, so the
-    #    accented letter collapses to its base form instead of vanishing.
-    s = "".join(
-        c for c in unicodedata.normalize("NFD", s) if not unicodedata.category(c).startswith("M")
-    )
+    # 2. Fold Latin diacritics (café → cafe) BEFORE stripping punctuation below,
+    #    so the accented letter collapses to its base form instead of vanishing.
+    #    Only the Combining Diacritical Marks block is dropped: the kana voicing
+    #    marks (U+3099/U+309A) carry meaning (が is not か) and are recomposed.
+    s = _fold_latin_marks(s)
     # 3. Normalize ampersand to its word form before punctuation is stripped.
     s = s.replace("&", "and")
     # 4. Word-joiners (hyphen, en/em dash, slash, underscore) become spaces so
@@ -237,7 +241,10 @@ def _normalize_for_match(s: Optional[str]) -> str:
     # 5. Strip the remaining punctuation (quote variants, ellipsis, emoji) to
     #    nothing, so intra-word marks fold away ("don't" → "dont", not "don t")
     #    and smart vs straight punctuation cannot cause a mismatch.
-    s = re.sub(r"[^a-z0-9\s]", "", s)
+    #    Letters and digits of every script stay: an ASCII-only class turned
+    #    every Chinese, Japanese, Korean or Cyrillic title into "", so any two of
+    #    them compared equal.
+    s = _strip_symbols(s)
     # 6. Collapse multiple spaces
     s = re.sub(r"\s+", " ", s).strip()
     return s
@@ -264,6 +271,27 @@ def _loose_equals(a: Optional[str], b: Optional[str]) -> bool:
     return _normalize_for_match(a) == _normalize_for_match(b)
 
 
+def _fold_latin_marks(s: str) -> str:
+    """Drop Latin combining diacritics (café → cafe) but keep the kana voicing
+    marks, which change the word (が is not か); recompose with NFC."""
+    return unicodedata.normalize(
+        "NFC",
+        "".join(c for c in unicodedata.normalize("NFD", s) if not "\u0300" <= c <= "\u036f"),
+    )
+
+
+def _strip_symbols(s: str) -> str:
+    """Remove punctuation and emoji, keeping letters and digits of every script.
+    The modifier apostrophes (U+02B9–U+02BF) are letters to Unicode but quotes in
+    a title ("Itʼs"), so they go too."""
+    # Combining marks stay: in Devanagari or Thai a vowel sign is part of the
+    # word, and dropping it would make different titles equal.
+    return "".join(
+        c for c in s
+        if (c.isspace() or unicodedata.category(c)[0] in "LNM") and not "\u02b9" <= c <= "\u02bf"
+    )
+
+
 def _normalize_with_tracking(name: str) -> tuple[list[str], list[str]]:
     """Normalize a name for fuzzy matching and track transformations applied.
 
@@ -278,16 +306,13 @@ def _normalize_with_tracking(name: str) -> tuple[list[str], list[str]]:
     """
     transformations = []
 
-    # Step 1: Lowercase and strip
-    name = name.lower().strip()
+    # Step 1: Lowercase and strip (NFKC first: full-width Latin → ASCII)
+    name = unicodedata.normalize("NFKC", name).lower().strip()
 
     # Step 2: Remove diacritics (café → cafe)
-    if any(unicodedata.category(c).startswith("M") for c in unicodedata.normalize("NFD", name)):
-        name = "".join(
-            c
-            for c in unicodedata.normalize("NFD", name)
-            if not unicodedata.category(c).startswith("M")
-        )
+    folded = _fold_latin_marks(name)
+    if folded != name:
+        name = folded
         transformations.append("removed diacritics")
 
     # Step 3: Strip leading articles (The Beatles → Beatles)
@@ -332,7 +357,7 @@ def _normalize_with_tracking(name: str) -> tuple[list[str], list[str]]:
         transformations.append("hyphens → spaces")
 
     # Step 8: Remove emojis and special characters (keep only alphanumeric and spaces)
-    cleaned = re.sub(r"[^a-z0-9\s]", "", name)
+    cleaned = _strip_symbols(name)
     if cleaned != name:
         transformations.append("removed special characters/emojis")
         name = cleaned
@@ -346,12 +371,7 @@ def _normalize_with_tracking(name: str) -> tuple[list[str], list[str]]:
     all_variations = []
     for variant in variations:
         # Apply all transformations to each variant
-        v = variant
-        v = "".join(
-            c
-            for c in unicodedata.normalize("NFD", v)
-            if not unicodedata.category(c).startswith("M")
-        )
+        v = _fold_latin_marks(variant)
         for article in [r"\bthe\s+", r"\ban\s+", r"\ba\s+"]:
             v = re.sub(f"^{article}", "", v)
         for pattern, replacement in abbrev_map.items():
@@ -359,7 +379,7 @@ def _normalize_with_tracking(name: str) -> tuple[list[str], list[str]]:
         v = v.replace("'", "").replace("'", "").replace("`", "")
         v = v.replace('"', "").replace('"', "").replace('"', "")
         v = v.replace("-", " ")
-        v = re.sub(r"[^a-z0-9\s]", "", v)
+        v = _strip_symbols(v)
         v = re.sub(r"\s+", " ", v).strip()
         all_variations.append(v)
 
@@ -409,8 +429,9 @@ def _fuzzy_match_entity(
             partial_match_name = candidate_name
             break  # Take first partial match
 
-    # PASS 3: Fuzzy match (slowest - only if no exact/partial)
-    if partial_match is None:
+    # PASS 3: Fuzzy match (slowest - only if no exact/partial). A query that
+    # normalizes to nothing (emoji or symbols only) would match every name.
+    if partial_match is None and _normalize_for_match(query):
         normalized_variations, transformations = _normalize_with_tracking(query)
 
         for candidate in candidates:
@@ -1038,10 +1059,8 @@ def _has_developer_token() -> bool:
 
     Returns False on any exception from get_developer_token() — that
     includes missing/expired tokens AND environmental failures (config dir
-    permissions, malformed JSON, etc). Callers that have a tokenless
-    fallback (e.g. AppleScript) use this for feature detection so the raw
-    exception doesn't leak to users where the operation could have
-    succeeded without API access.
+    permissions, malformed JSON, etc). Only a generated token counts; a
+    harvested web-player token does not.
 
     Set APPLEMUSIC_FORCE_TOKENLESS=1 to force the tokenless path for
     testing UI automation flows without touching your credentials.
@@ -1512,7 +1531,38 @@ def _playlist_remove_api(playlist: str, track: str, artist: str = "") -> str:
             )
         return f"Error: remove failed for {track!r}: {msg}"
     audit_log.log_action("remove_track", {"playlist": playlist, "track": track, "via": "api"})
-    out = f"Removed {chosen['name']} - {chosen['artist']} from {playlist!r}"
+
+    # Every copy of a song in a playlist shares its library-song id, and Apple's
+    # delete removes all of them. Removing one copy of a song that appears twice
+    # must not cost the other, so put the extras back. (From zongwei-tang's fork.)
+    rid = chosen["relationship_id"]
+    copies = sum(1 for t in tracks if t["relationship_id"] == rid)
+    restore_note = ""
+    if copies > 1:
+        restored = 0
+        for _ in range(copies - 1):
+            ok_add, _msg = amp_api.add_tracks(pid, [(rid, "library-songs")])
+            restored += 1 if ok_add else 0
+        after = amp_api.get_tracks(pid)
+        left = None if after is None else sum(1 for t in after if t["relationship_id"] == rid)
+        if left == copies - 1:
+            restore_note = (
+                f"\n(It was in the playlist {copies} times. Apple removes every copy at once, "
+                f"so the other {copies - 1} {'was' if copies == 2 else 'were'} added back, "
+                "now at the end of the playlist.)"
+            )
+        else:
+            shown = "unknown" if left is None else str(left)
+            return (
+                f"Warning: removed {chosen['name']} - {chosen['artist']} from {playlist!r}, "
+                f"but it was there {copies} times and Apple removes every copy at once. "
+                f"Re-adding the other {copies - 1} left {shown} in the playlist "
+                f"({restored} re-add(s) succeeded). Check it with playlist(action='tracks')."
+            )
+
+    out = f"Removed {chosen['name']} - {chosen['artist']} from {playlist!r}{restore_note}"
+    # Other copies of the same song are handled above; count different songs only.
+    others = len({t["relationship_id"] for t in matches} - {rid}) if others else 0
     if others:
         out += (
             f"\n({others} other track(s) also matched {track!r} — only that one was "
@@ -1636,7 +1686,10 @@ def _playlist_add_api(
     if playlist.startswith("p.") and len(playlist) > 2 and playlist[2:].isalnum():
         pid = playlist
     else:
-        pid, fuzzy = _find_api_playlist_by_name(playlist)
+        try:
+            pid, fuzzy = _find_api_playlist_by_name(playlist)
+        except _SameNamePlaylists as exc:
+            return str(exc)
         if not pid:
             pid = amp_api.resolve_playlist_id(playlist, api_created_only=False)
     if not pid:
@@ -1873,7 +1926,10 @@ def _browser_play(
         ok, msg = wp.play_url(url, shuffle)
         return msg if ok else f"Error: {msg}"
     if playlist:
-        pid, _ = _find_api_playlist_by_name(playlist)
+        try:
+            pid, _ = _find_api_playlist_by_name(playlist)
+        except _SameNamePlaylists as exc:
+            return str(exc)
         if not pid:
             pid = amp_api.resolve_playlist_id(playlist, api_created_only=False)
         if not pid:
@@ -2031,6 +2087,16 @@ def _detect_id_type(id_str: str) -> str:
         return "unknown"
 
 
+class _SameNamePlaylists(Exception):
+    """Several library playlists are named exactly the same: refuse to pick."""
+
+    def __init__(self, name: str, ids: list[str]):
+        super().__init__(
+            f"Error: {len(ids)} playlists in your library are named {name!r}; "
+            f"refusing to pick one. Pass one's ID instead: {', '.join(ids)}."
+        )
+
+
 def _find_api_playlist_by_name(name: str) -> tuple[str | None, FuzzyMatchResult | None]:
     """Find API playlist ID by name with fuzzy matching.
 
@@ -2061,7 +2127,8 @@ def _find_api_playlist_by_name(name: str) -> tuple[str | None, FuzzyMatchResult 
                 timeout=REQUEST_TIMEOUT,
             )
             if response.status_code != 200:
-                break
+                # A partial list can't prove a name is unique; resolve nothing.
+                return None, None
 
             playlists = response.json().get("data", [])
             if not playlists:
@@ -2077,14 +2144,24 @@ def _find_api_playlist_by_name(name: str) -> tuple[str | None, FuzzyMatchResult 
         def playlist_name_extractor(pl: dict) -> str:
             return pl.get("attributes", {}).get("name", "")
 
-        matched, fuzzy_result = _fuzzy_match_entity(name, all_playlists, playlist_name_extractor)
-
-        if matched:
-            return matched.get("id"), fuzzy_result
+        wanted = name.strip().lower()
+        same = [
+            pl.get("id", "")
+            for pl in all_playlists
+            if playlist_name_extractor(pl).strip().lower() == wanted
+        ]
+        if len(same) < 2:
+            matched, fuzzy_result = _fuzzy_match_entity(
+                name, all_playlists, playlist_name_extractor
+            )
+            if matched:
+                return matched.get("id"), fuzzy_result
 
     except Exception:
-        pass  # Fall back to AppleScript
+        return None, None  # Fall back to AppleScript
 
+    if len(same) > 1:
+        raise _SameNamePlaylists(name, same)
     return None, None
 
 
@@ -2156,7 +2233,10 @@ def _resolve_playlist(playlist: str) -> ResolvedPlaylist:
             )
 
     # User provided a name - try to find API ID first (faster than AppleScript)
-    api_id, fuzzy_match = _find_api_playlist_by_name(playlist)
+    try:
+        api_id, fuzzy_match = _find_api_playlist_by_name(playlist)
+    except _SameNamePlaylists as exc:
+        return ResolvedPlaylist(raw_input=playlist, error=str(exc))
 
     # A loose API match must not beat an exact Music.app name: Music.app's own
     # playlists (e.g. "Music") aren't in the API listing, so "Music" would
@@ -4186,11 +4266,9 @@ def _playlist_create_in_folder(name: str, folder: str, description: str = "") ->
             )
         return f"Created playlist '{name}' in folder '{folder}'"
 
-    # Ensure folder exists (ignore errors — folder may already exist)
-    if "/" in folder:
-        asc.create_folder_path(folder)
-    else:
-        asc.create_folder(folder)
+    folder_ok, folder_result = asc.create_folder_path(folder)
+    if not folder_ok:
+        return f"Error creating folder '{folder}': {folder_result}"
 
     # Create the playlist
     create_result = _playlist_create(name, description)
@@ -4500,12 +4578,15 @@ def _playlist_add(
         # equivalent for fetching an album's tracklist by name. Without a
         # token we'd leak "Developer token not found" (same class as the
         # ID-guard below). Tell the user clearly what's needed.
-        if not _has_developer_token():
+        if not capabilities.current().network:
+            return "Error: " + capabilities.denied_message("Adding by album", "api")
+        if not _can_use_library_api():
             return (
                 "Error: Adding by album requires an API token (the album's "
                 "tracklist is fetched from the catalog). To add tracks "
                 "without a token, pass them by name. To configure an API "
-                "token, run: applemusic-mcp login --dev"
+                "token, run `applemusic-mcp login` (browser sign-in, no Apple "
+                "Developer account) or `applemusic-mcp login --dev`."
             )
         resolved_albums = _resolve_album(album, artist)
         for r in resolved_albums:
@@ -4690,21 +4771,24 @@ def _playlist_add(
 
         # Process IDs (catalog or library IDs)
         # NOTE: track IDs require the API to resolve catalog/library metadata
-        # before handing off to AppleScript. If the user has no developer
-        # token, fail with a specific message rather than letting the
+        # before handing off to AppleScript. Without the API sign-in, fail
+        # with a specific message rather than letting the
         # FileNotFoundError leak — same defensive class as _playlist_create
         # et al, just with a different fix shape (we can't avoid the API
         # entirely here, but we can tell the user exactly why their input
         # type isn't workable on this configuration).
-        if ids_list:
-            if not _has_developer_token():
-                errors.append(
-                    "Track IDs require an API token on macOS (resolving the ID's "
-                    "catalog metadata uses the REST API). To add by ID without a "
-                    "token, pass the track by name instead. To configure an API "
-                    "token, run: applemusic-mcp login --dev"
-                )
-                ids_list = []  # Skip the ID loop below
+        if ids_list and not capabilities.current().network:
+            errors.append(capabilities.denied_message("Adding by track ID", "api"))
+            ids_list = []  # Skip the ID loop below
+        elif ids_list and not _can_use_library_api():
+            errors.append(
+                "Track IDs require an API token on macOS (resolving the ID's "
+                "catalog metadata uses the REST API). To add by ID without a "
+                "token, pass the track by name instead. To configure an API "
+                "token, run `applemusic-mcp login` (browser sign-in, no Apple "
+                "Developer account) or `applemusic-mcp login --dev`."
+            )
+            ids_list = []
 
         if ids_list:
             headers = get_headers()
@@ -5036,6 +5120,385 @@ def _playlist_add(
         return f"Error: {str(e)}\n" + "\n".join(steps)
 
 
+_SORT_HOW = (
+    "How: Apple has no way to reorder a playlist, so the songs were copied in order to "
+    "a backup playlist, the original was emptied and refilled from it, checked, and the "
+    "backup deleted. Each song's date added to this playlist is now today, and the "
+    "change syncs to your devices and to anyone the playlist is shared with."
+)
+
+_SORT_EXACT = (
+    "Error: in_place rewrites the playlist, so it needs the exact name or the "
+    "playlist's ID. '{query}' only loosely matched '{name}'."
+)
+
+
+def _sort_plan(rows: list[dict], label: str, sort_by: str, dry_run: bool):
+    """(order, message): message is set when there's nothing to write."""
+    if not rows:
+        return None, f"'{label}' is empty — nothing to sort."
+    idx = playlist_sort.order(rows, sort_by)
+    if idx == list(range(len(rows))):
+        return None, f"'{label}' is already sorted by {sort_by}; nothing changed."
+    if dry_run:
+        return None, (
+            f"Preview — '{label}' sorted by {sort_by} ({len(rows)} songs); nothing written:\n"
+            + playlist_sort.preview(rows, idx)
+        )
+    return idx, None
+
+
+def _sort_key_row(r: dict) -> tuple:
+    return tuple(str(r.get(k, "")) for k in ("name", "artist", "album", "disc", "track", "year"))
+
+
+def _sort_copy_name(label: str, sort_by: str, new_name: str, in_place: bool) -> str:
+    if in_place:
+        # Unique per run, so a backup kept by a failed run is never confused
+        # with a later one.
+        return f"{label} (backup before sort {time.strftime('%Y-%m-%d %H.%M.%S')})"
+    return new_name or f"{label} (sorted by {sort_by})"
+
+
+def _sort_failed(label: str, sort_by: str, copy_name: str, copy_id: str, msg: str) -> str:
+    """Log a failed in-place run with the backup it kept, then return the error."""
+    audit_log.log_action(
+        "sort_playlist",
+        {"playlist": label, "sort_by": sort_by, "in_place": True, "error": msg,
+         "backup": copy_name, "backup_id": copy_id},
+    )
+    return msg
+
+
+def _playlist_sort(
+    playlist: str,
+    sort_by: str = "artist",
+    new_name: str = "",
+    in_place: bool = False,
+    dry_run: bool = False,
+) -> str:
+    """Sort a playlist: a sorted copy by default, or the original with in_place.
+
+    In place never empties the original until a complete sorted backup exists,
+    and keeps that backup whenever a later step fails."""
+    if not playlist:
+        return "Error: playlist is required for sort"
+    if in_place and new_name:
+        return (
+            "Error: new_name names the sorted copy; in_place reorders the original and "
+            "makes no copy to keep. Use one or the other."
+        )
+    sort_by = (sort_by or "artist").strip().lower()
+    if sort_by not in playlist_sort.SORT_KEYS:
+        return f"Error: sort_by must be one of {', '.join(playlist_sort.SORT_KEYS)}"
+    is_api_id = playlist.startswith("p.") and playlist[2:].isalnum()
+    if _write_rail("sort") == "native" and not is_api_id:
+        return _playlist_sort_native(playlist, sort_by, new_name, in_place, dry_run)
+    return _playlist_sort_api(playlist, sort_by, new_name, in_place, dry_run)
+
+
+def _playlist_sort_native(
+    playlist: str, sort_by: str, new_name: str, in_place: bool, dry_run: bool
+) -> str:
+    resolved = _resolve_playlist(playlist)
+    if resolved.error:
+        return resolved.error
+    label = resolved.label or playlist
+    if in_place and not resolved.persistent_id:
+        if resolved.fuzzy_match:
+            return _SORT_EXACT.format(query=playlist, name=label)
+        ok_names, names = asc.get_playlist_names()
+        if not ok_names:
+            return (
+                f"Error: couldn't confirm '{label}' is the only playlist with that name, "
+                "so it wasn't touched. Try again, or pass the playlist's ID."
+            )
+        same = sum(1 for n in names if n.lower() == label.lower())
+        if same > 1:
+            return _same_name_error(label, same)
+        if same == 0:
+            return _SORT_EXACT.format(query=playlist, name=label)
+    src_id = resolved.persistent_id
+    if not src_id:
+        ok, src_id = asc.get_playlist_persistent_id(resolved.applescript_name or playlist)
+        if not ok:
+            return f"Error: {_format_applescript_error(str(src_id), 'find playlist')}"
+    ok, got = asc.get_playlist_sort_rows(src_id)
+    if not ok:
+        return f"Error: {_format_applescript_error(str(got), 'read playlist')}"
+    kind, rows = got
+    if in_place and kind != "user":
+        what = {"smart": "a smart playlist", "subscription": "an Apple Music playlist"}.get(
+            kind, "this kind of playlist"
+        )
+        return (
+            f"Error: '{label}' is {what}, which Music.app won't let anyone reorder. "
+            "Sort it as a copy instead (leave in_place off)."
+        )
+    idx, msg = _sort_plan(rows, label, sort_by, dry_run)
+    if msg:
+        return msg
+    fuzzy_info = _format_fuzzy_match(resolved.fuzzy_match)
+    copy_name = _sort_copy_name(label, sort_by, new_name, in_place)
+    ok, copy_id = asc.create_playlist(copy_name, "")
+    if not ok:
+        return f"Error creating playlist: {_format_applescript_error(str(copy_id), 'create playlist')}"
+    ok, res = asc.copy_tracks_in_order(src_id, copy_id, [i + 1 for i in idx], len(rows))
+    if not ok:
+        return (
+            f"Error: created '{copy_name}' (ID: {copy_id}) but copying into it failed: "
+            f"{_format_applescript_error(str(res), 'copy tracks')}. '{label}' is unchanged."
+        )
+    copied, refused = res
+    refused_note = ""
+    if refused:
+        shown = ", ".join(refused[:5]) + (f", +{len(refused) - 5} more" if len(refused) > 5 else "")
+        refused_note = f" Music.app wouldn't copy {len(refused)}: {shown}."
+    if not in_place:
+        audit_log.log_action(
+            "sort_playlist",
+            {"playlist": label, "sort_by": sort_by, "copy": copy_name, "tracks": copied},
+            undo_info={"playlist_name": copy_name, "playlist_id": copy_id},
+        )
+        return (
+            f"Created '{copy_name}' (ID: {copy_id}): {copied} of {len(rows)} songs from "
+            f"'{label}', sorted by {sort_by}. The original is unchanged.{refused_note}{fuzzy_info}"
+        )
+
+    # In place. The backup must be complete before the original is touched.
+    if copied != len(rows):
+        return _sort_failed(label, sort_by, copy_name, copy_id, (
+            f"Error: the sorted backup '{copy_name}' (ID: {copy_id}) got {copied} of "
+            f"{len(rows)} songs, so '{label}' was left unchanged rather than lose any."
+            f"{refused_note} The sorted copy is kept; delete it if you don't want it."
+        ))
+    planned = [_sort_key_row(rows[i]) for i in idx]
+    ok, got = asc.get_playlist_sort_rows(copy_id)
+    if not ok or [_sort_key_row(r) for r in got[1]] != planned:
+        return _sort_failed(label, sort_by, copy_name, copy_id, (
+            f"Error: the sorted backup '{copy_name}' (ID: {copy_id}) doesn't hold the "
+            f"planned order, so '{label}' was left unchanged. The backup is kept; delete "
+            "it if you don't want it."
+        ))
+    keep = (
+        f" The backup '{copy_name}' (ID: {copy_id}) has all {len(rows)} songs in sorted "
+        "order and was kept."
+    )
+    # Last look before the destructive step: a song added or moved since the read
+    # would be lost by the refill.
+    ok, got = asc.get_playlist_sort_rows(src_id)
+    if not ok or [_sort_key_row(r) for r in got[1]] != [_sort_key_row(r) for r in rows]:
+        return _sort_failed(label, sort_by, copy_name, copy_id, (
+            f"Error: '{label}' changed while it was being sorted, so it was left as it "
+            f"is.{keep} Run the sort again."
+        ))
+    ok, left = asc.clear_playlist(src_id)
+    if not ok or left:
+        now = asc.playlist_track_count(src_id)
+        state = f"{now} of its {len(rows)} songs are still in it" if now is not None else (
+            "it may be partly emptied"
+        )
+        detail = _format_applescript_error(str(left), "empty playlist") if not ok else "songs remained"
+        return _sort_failed(label, sort_by, copy_name, copy_id, (
+            f"Error: couldn't empty '{label}' to refill it ({detail}); {state}.{keep}"
+        ))
+    ok, res = asc.copy_playlist_tracks(copy_id, src_id)
+    landed = res[0] if ok else asc.playlist_track_count(src_id)
+    if not ok or landed != len(rows):
+        got_back = "an unknown number" if landed is None else str(landed)
+        return _sort_failed(label, sort_by, copy_name, copy_id, (
+            f"Error: refilling '{label}' from the backup put back {got_back} of {len(rows)} "
+            f"songs.{keep} Check '{label}' before copying anything back, so nothing is "
+            "doubled."
+        ))
+    deleted, _ = asc.delete_playlist_by_id(copy_id)
+    audit_log.log_action(
+        "sort_playlist",
+        {"playlist": label, "sort_by": sort_by, "in_place": True, "tracks": len(rows)},
+    )
+    leftover = "" if deleted else (
+        f" The backup '{copy_name}' (ID: {copy_id}) couldn't be deleted; remove it yourself."
+    )
+    return f"Sorted '{label}' in place by {sort_by} ({len(rows)} songs). {_SORT_HOW}{leftover}"
+
+
+_API_ADD_BATCH = 100
+
+
+def _api_add_in_order(pid: str, rows: list[dict]) -> tuple[bool, str]:
+    for i in range(0, len(rows), _API_ADD_BATCH):
+        batch = [(r["relationship_id"], "library-songs") for r in rows[i : i + _API_ADD_BATCH]]
+        ok, msg = amp_api.add_tracks(pid, batch)
+        # A just-created playlist can take a moment to accept adds; retry the first.
+        for wait in (2, 4, 8) if i == 0 else ():
+            if ok:
+                break
+            time.sleep(wait)
+            ok, msg = amp_api.add_tracks(pid, batch)
+        if not ok:
+            return False, msg
+    return True, ""
+
+
+def _api_order_matches(pid: str, rows: list[dict]) -> bool:
+    """True once the playlist reads back in exactly this order. Apple's reads lag
+    writes, so a mismatch is re-read a few times before it counts."""
+    want = [r["relationship_id"] for r in rows]
+    for wait in (0, 1, 2, 4):
+        if wait:
+            time.sleep(wait)
+        after = amp_api.get_tracks(pid)
+        if after is not None and [t["relationship_id"] for t in after] == want:
+            return True
+    return False
+
+
+def _playlist_sort_api(
+    playlist: str, sort_by: str, new_name: str, in_place: bool, dry_run: bool
+) -> str:
+    if not _can_use_library_api():
+        return (
+            "Error: sorting over the web API needs the web sign-in. Run "
+            "`applemusic-mcp login`, then try again."
+        )
+    if playlist.startswith("p.") and playlist[2:].isalnum():
+        pid = playlist
+    else:
+        try:
+            pid, fuzzy = _find_api_playlist_by_name(playlist)
+        except _SameNamePlaylists as exc:
+            return str(exc)
+        if in_place and fuzzy:
+            return _SORT_EXACT.format(query=playlist, name=fuzzy.matched_name)
+        if not pid and not in_place:
+            pid = amp_api.resolve_playlist_id(playlist, api_created_only=False)
+    if not pid:
+        return _resolve_failure_msg(f"playlist {playlist!r} not found in your library")
+    info = next((p for p in amp_api.list_playlists() if p.get("id") == pid), {})
+    label = info.get("name") or playlist
+    if in_place and not info.get("canEdit"):
+        return (
+            f"Error: Apple's web API can only rewrite playlists that were created over the "
+            f"API, and '{label}' wasn't (it was made in Music.app, or it's an Apple Music "
+            "playlist). Sort it as a copy instead, or sort it in place on a Mac."
+        )
+    rows = amp_api.get_tracks(pid)
+    if rows is None:
+        return _unreadable_playlist_msg(label)
+    idx, msg = _sort_plan(rows, label, sort_by, dry_run)
+    if msg:
+        return msg
+    ordered = [rows[i] for i in idx]
+    copy_name = _sort_copy_name(label, sort_by, new_name, in_place)
+    ok, copy_id = amp_api.create_playlist(copy_name)
+    if not ok:
+        return f"Error creating playlist: {copy_id}"
+    ok, err = _api_add_in_order(copy_id, ordered)
+    if not ok or not _api_order_matches(copy_id, ordered):
+        return (
+            f"Error: the sorted copy '{copy_name}' ({copy_id}) didn't come out complete"
+            f"{f' ({err})' if err else ''}. '{label}' is unchanged."
+        )
+    if not in_place:
+        audit_log.log_action(
+            "sort_playlist",
+            {"playlist": label, "sort_by": sort_by, "copy": copy_name, "via": "api"},
+        )
+        return (
+            f"Created '{copy_name}' ({copy_id}): {len(rows)} songs from '{label}', sorted "
+            f"by {sort_by}. The original is unchanged."
+        )
+
+    keep = (
+        f" The backup '{copy_name}' ({copy_id}) has all {len(rows)} songs in sorted order "
+        "and was kept."
+    )
+    now = amp_api.get_tracks(pid)
+    if now is None or [t["relationship_id"] for t in now] != [r["relationship_id"] for r in rows]:
+        return _sort_failed(label, sort_by, copy_name, copy_id, (
+            f"Error: '{label}' changed while it was being sorted, so it was left as it "
+            f"is.{keep} Run the sort again."
+        ))
+    # Apple removes every copy of a song at once, so remove each id once.
+    for rid in dict.fromkeys(r["relationship_id"] for r in rows):
+        ok, err = amp_api.remove_track(pid, rid)
+        if not ok:
+            return _sort_failed(label, sort_by, copy_name, copy_id, (
+                f"Error: couldn't empty '{label}' to refill it ({err}); it may be partly "
+                f"emptied.{keep}"
+            ))
+    ok, err = _api_add_in_order(pid, ordered)
+    if not ok or not _api_order_matches(pid, ordered):
+        return _sort_failed(label, sort_by, copy_name, copy_id, (
+            f"Error: refilling '{label}' from the backup didn't finish"
+            f"{f' ({err})' if err else ''}.{keep} Check '{label}' before copying anything "
+            "back, so nothing is doubled."
+        ))
+    deleted, _ = amp_api.delete_playlist(copy_id)
+    audit_log.log_action(
+        "sort_playlist", {"playlist": label, "sort_by": sort_by, "in_place": True, "via": "api"}
+    )
+    leftover = "" if deleted else (
+        f" The backup '{copy_name}' ({copy_id}) couldn't be deleted; remove it yourself."
+    )
+    return f"Sorted '{label}' in place by {sort_by} ({len(rows)} songs). {_SORT_HOW}{leftover}"
+
+
+def _playlist_sorted_view(
+    playlist: str, sort_by: str, limit: int, offset: int, filter: str = ""
+) -> str:
+    """List a playlist's songs in sorted order. Read-only: nothing is written."""
+    if not playlist:
+        return "Error: playlist is required"
+    sort_by = sort_by.strip().lower()
+    if sort_by not in playlist_sort.SORT_KEYS:
+        return f"Error: sort_by must be one of {', '.join(playlist_sort.SORT_KEYS)}"
+    is_api_id = playlist.startswith("p.") and playlist[2:].isalnum()
+    if _write_rail("sort") == "native" and not is_api_id:
+        resolved = _resolve_playlist(playlist)
+        if resolved.error:
+            return resolved.error
+        label = resolved.label or playlist
+        pid = resolved.persistent_id
+        if not pid:
+            ok, pid = asc.get_playlist_persistent_id(resolved.applescript_name or playlist)
+            if not ok:
+                return f"Error: {_format_applescript_error(str(pid), 'find playlist')}"
+        ok, got = asc.get_playlist_sort_rows(pid)
+        if not ok:
+            return f"Error: {_format_applescript_error(str(got), 'read playlist')}"
+        rows = got[1]
+    else:
+        if not _can_use_library_api():
+            return "Error: reading this playlist needs the web sign-in (`applemusic-mcp login`)."
+        if is_api_id:
+            pid = playlist
+        else:
+            try:
+                pid, _ = _find_api_playlist_by_name(playlist)
+            except _SameNamePlaylists as exc:
+                return str(exc)
+        if not pid:
+            return _resolve_failure_msg(f"playlist {playlist!r} not found in your library")
+        label = playlist
+        rows = amp_api.get_tracks(pid)
+        if rows is None:
+            return _unreadable_playlist_msg(label)
+    if filter:
+        rows = [
+            r for r in rows
+            if _loose_contains(filter, r.get("name", "")) or _loose_contains(filter, r.get("artist", ""))
+        ]
+    if not rows:
+        return f"'{label}' has no songs matching {filter!r}." if filter else f"'{label}' is empty."
+    idx = playlist_sort.order(rows, sort_by)
+    limit = limit if limit and limit > 0 else len(rows)
+    return (
+        f"'{label}' sorted by {sort_by} ({len(rows)} songs; the playlist itself is unchanged):\n"
+        + playlist_sort.preview(rows, idx, limit=limit, start=max(0, offset))
+    )
+
+
 def _playlist_copy(source: str = "", new_name: str = "") -> str:
     """Internal: Copy playlist."""
     # Validate inputs
@@ -5332,13 +5795,17 @@ def playlist(
     verify: bool = True,
     auto_add: Optional[bool] = None,
     replace: str = "",
+    sort_by: str = "",
+    in_place: bool = False,
 ) -> str:
-    """Playlist and folder operations. Actions: list, folders (macOS — show the folder tree; folders are NOT in `list`), tracks, search, create, add, copy, move, path (macOS), remove, delete, rename. (move/remove/delete/rename work on every OS — via Music.app on macOS, via the web API on Windows/Linux. Only folders/path are macOS-only.) On macOS any playlist input also takes the playlist's ID from action='list' (16 hex characters), which picks exactly that one when names repeat. To find a playlist by name, use action='list' with filter='alice' (loose name match) rather than action='search', which searches the TRACKS inside a given playlist and needs a playlist param. action='tracks' returns one page: limit (default 500; 0 = every track) caps the tracks returned, offset pages through longer playlists, and the text header shows 'start-end of total' with a note when more remain; filter (loose match on track name or artist) is applied across the whole playlist, then paged. Folders support slash-separated paths (e.g. 'Summer/Chill/Deep'). Apple Music playlists in the library, such as 'Replay 2025', work here like any playlist; for the Replay stats or to add the Replay playlists, use library(action='replay'). For action='add', `track` accepts a song NAME, a catalog song id (a numeric id like '1440857781' — pins the EXACT edition, avoiding name/album version mismatches), or a library id; set auto_add=True to find tracks not already in the user's library — this is required to add catalog songs the user doesn't own. Note: adding a not-yet-owned catalog track to a Music.app-made playlist is two-step — it's added to the library over the API, then attached locally once iCloud syncs it down (usually seconds). If the sync is slow it may return "added to your library — re-run to attach"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes to the foreground as a last-resort sync nudge — expected, not a glitch. To SWAP one track for another, use action='add' with `replace`=<the old track to remove>: it adds the new track, confirms it actually persisted, and only THEN removes the old one — so if the add silently reverts (a Music.app bug), the old track is kept rather than lost."""
+    """Playlist and folder operations. Actions: list, folders (macOS — show the folder tree; folders are NOT in `list`), tracks, search, create, add, copy, sort, move, path (macOS), remove, delete, rename. (move/remove/delete/rename work on every OS — via Music.app on macOS, via the web API on Windows/Linux. Only folders/path are macOS-only.) On macOS any playlist input also takes the playlist's ID from action='list' (16 hex characters), which picks exactly that one when names repeat. To find a playlist by name, use action='list' with filter='alice' (loose name match) rather than action='search', which searches the TRACKS inside a given playlist and needs a playlist param. action='tracks' returns one page: limit (default 500; 0 = every track) caps the tracks returned, offset pages through longer playlists, and the text header shows 'start-end of total' with a note when more remain; filter (loose match on track name or artist) is applied across the whole playlist, then paged. Folders support slash-separated paths (e.g. 'Summer/Chill/Deep'). Apple Music playlists in the library, such as 'Replay 2025', work here like any playlist; for the Replay stats or to add the Replay playlists, use library(action='replay'). For action='add', `track` accepts a song NAME, a catalog song id (a numeric id like '1440857781' — pins the EXACT edition, avoiding name/album version mismatches), or a library id; set auto_add=True to find tracks not already in the user's library — this is required to add catalog songs the user doesn't own. Note: adding a not-yet-owned catalog track to a Music.app-made playlist is two-step — it's added to the library over the API, then attached locally once iCloud syncs it down (usually seconds). If the sync is slow it may return "added to your library — re-run to attach"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes to the foreground as a last-resort sync nudge — expected, not a glitch. To SWAP one track for another, use action='add' with `replace`=<the old track to remove>: it adds the new track, confirms it actually persisted, and only THEN removes the old one — so if the add silently reverts (a Music.app bug), the old track is kept rather than lost. action='sort' orders a playlist by sort_by ('artist' — then album, disc, track; 'album'; 'title'; 'year'). By default it writes a NEW sorted copy ('<name> (sorted by artist)', or new_name) and leaves the original untouched. in_place=True reorders the original itself, which is a little destructive: Apple offers no way to reorder a playlist, so it first writes the sorted copy as a backup, then empties the original and refills it from the backup in order, checks the result, and only then deletes the backup; if any step fails the backup is kept and named. Side effects of in_place: each song's 'date added' to that playlist becomes today, and the change syncs to the user's devices and to anyone the playlist is shared with. Smart and Apple Music playlists can only be sorted as a copy. dry_run=True previews the new order without writing. Tell the user which mode ran. To just SHOW a playlist sorted (nothing written, no copy), use action='tracks' with sort_by; limit/offset page it. Prefer that when the user only wants to see the order."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "list":
         return _playlist_list(format, export, full, filter, limit, offset)
     elif action == "tracks":
+        if sort_by:
+            return _playlist_sorted_view(playlist or name, sort_by, limit, offset, filter)
         return _playlist_tracks(
             playlist, filter, limit, offset, format, export, full, fetch_explicit
         )
@@ -5391,6 +5858,8 @@ def playlist(
         return _playlist_add(playlist, track, album, artist, allow_duplicates, verify, auto_add)
     elif action == "copy":
         return _playlist_copy(source, new_name)
+    elif action == "sort":
+        return _playlist_sort(playlist or name, sort_by, new_name, in_place, dry_run)
     elif action == "remove":
         rail = _write_rail("remove")
         if rail == "web":
@@ -5589,6 +6058,41 @@ def library(
         return f"Unknown action: {action}. Use: search, add, recently_played, recently_added, replay, browse, favorites, rate, remove, snapshot"
 
 
+def _library_search_by_words(query: str, headers: dict, limit: int) -> list[dict]:
+    """Retry for "title artist" queries, which Apple's library search answers
+    with nothing. Search the two longest words, keeping rows where every word
+    appears in the title, artist or album. At most two extra requests, only
+    after an empty result. (From zongwei-tang's fork.)"""
+    words = [w for w in query.split() if w.strip()]
+    if len(words) < 2:
+        return []
+
+    def every_word(song: dict) -> bool:
+        a = song.get("attributes", {})
+        text = " ".join([a.get("name", ""), a.get("artistName", ""), a.get("albumName", "")])
+        return all(_loose_contains(w, text) for w in words)
+
+    for anchor in sorted(dict.fromkeys(words), key=len, reverse=True)[:2]:
+        try:
+            r = requests.get(
+                f"{BASE_URL}/me/library/search",
+                headers=headers,
+                params={"term": anchor, "types": "library-songs", "limit": 25},
+                timeout=REQUEST_TIMEOUT,
+            )
+            if r.status_code != 200:
+                continue
+            rows = r.json().get("results", {}).get("library-songs", {}).get("data", [])
+        except capabilities.CapabilityDenied:
+            raise
+        except Exception:
+            continue
+        hits = [song for song in rows if every_word(song)]
+        if hits:
+            return hits[: max(limit, 1)]
+    return []
+
+
 def _library_search(
     query: str,
     types: str = "songs",
@@ -5666,8 +6170,8 @@ def _library_search(
             # a Claude session reading that error would (correctly) tell
             # the user to run generate-token+authorize — which is the EXACT
             # misleading-message bug v0.9.3 and v0.9.4 fought against. Only
-            # cascade when a token is actually configured (the API may see
-            # cloud-synced tracks AS hasn't seen yet).
+            # cascade when signed in to the API and the level allows the
+            # network (the API may see cloud-synced tracks AS hasn't seen yet).
             #
             # Genre is local-only and never cascades to the API, so a zero
             # result means zero — say so plainly. Without this, a configured
@@ -5676,7 +6180,7 @@ def _library_search(
             # when it ran fine and simply matched nothing.
             if types == "genre":
                 return f"No tracks found in library with genre matching " f"'{query}'."
-            if not _has_developer_token():
+            if not (capabilities.current().network and _can_use_library_api()):
                 return (
                     f"No {types} found in library. "
                     f"To search the Apple Music catalog instead, use "
@@ -5714,6 +6218,8 @@ def _library_search(
         data = response.json()
 
         songs = data.get("results", {}).get("library-songs", {}).get("data", [])
+        if not songs and offset == 0:
+            songs = _library_search_by_words(query, headers, limit)
         if not songs:
             msg = "No songs found"
             if asc_error:
@@ -9935,6 +10441,53 @@ def _catalog_miss_play(name: str, artist: str, url: str, reveal: bool) -> str:
     )
 
 
+_PLAYLIST_LINK_RE = re.compile(r"/playlist/(?:[^/?#]+/)?((?:pl|p)\.[A-Za-z0-9._-]+)")
+
+
+def _library_playlist_for_link(url: str) -> Optional[str]:
+    """The library playlist's name for a playlist link, when it's in the library.
+
+    A ``p.`` link is a library playlist; a ``pl.`` link is a catalog playlist,
+    which is in the library when a library playlist's playParams.globalId names
+    it. Needs the sign-in; returns None on any miss so the caller falls back."""
+    m = _PLAYLIST_LINK_RE.search(url)
+    if not m or not _can_use_library_api():
+        return None
+    wanted = m.group(1)
+    try:
+        headers = get_headers()
+        if wanted.startswith("p."):
+            r = requests.get(
+                f"{BASE_URL}/me/library/playlists/{wanted}",
+                headers=headers,
+                timeout=REQUEST_TIMEOUT,
+            )
+            data = r.json().get("data", []) if r.status_code == 200 else []
+            match = [pl for pl in data if pl.get("id") == wanted] or data[:1]
+        else:
+            match, offset = [], 0
+            while True:
+                r = requests.get(
+                    f"{BASE_URL}/me/library/playlists",
+                    headers=headers,
+                    params={"limit": 100, "offset": offset},
+                    timeout=REQUEST_TIMEOUT,
+                )
+                page = r.json().get("data", []) if r.status_code == 200 else []
+                match += [
+                    pl
+                    for pl in page
+                    if pl.get("attributes", {}).get("playParams", {}).get("globalId") == wanted
+                ]
+                if match or len(page) < 100:
+                    break
+                offset += 100
+    except Exception:
+        return None
+    name = match[0].get("attributes", {}).get("name") if match else None
+    return name or None
+
+
 def _playback_play(
     track: str = "",
     playlist: str = "",
@@ -9965,6 +10518,22 @@ def _playback_play(
         i_match = re.search(r"[?&]i=(\d+)", url)
         if i_match:
             track_name_hint = _catalog_song_name(i_match.group(1))
+
+        # A playlist that's already in the library plays from there: no UI
+        # clicks on the catalog page, and it can't land on the wrong row.
+        in_library = _library_playlist_for_link(url)
+        if in_library:
+            # Music.app plays by name: with two playlists of that name it could
+            # start the wrong one, so leave those to the catalog page.
+            ok_names, names = asc.get_playlist_names()
+            wanted = in_library.strip().lower()
+            if not ok_names or sum(1 for n in names if n.strip().lower() == wanted) != 1:
+                in_library = None
+        if in_library:
+            ok, msg = asc.play_playlist(in_library, shuffle)
+            if ok:
+                audit_log.log_action("play_url", {"url": url, "via": "library"})
+                return msg
 
         success, result = asc.open_catalog_and_play(
             url, shuffle=shuffle, track_name=track_name_hint

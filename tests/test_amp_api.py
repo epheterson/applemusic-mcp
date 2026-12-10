@@ -459,9 +459,10 @@ def test_get_tracks_paginates_and_shapes():
         status=200,
     )
     out = amp_api.get_tracks("p.1")
+    blank = {"album": "", "disc": 0, "track": 0, "year": ""}
     assert out == [
-        {"relationship_id": "i.REL1", "name": "Song1", "artist": "Artist1", "catalog_id": "c1"},
-        {"relationship_id": "i.REL2", "name": "Song2", "artist": "", "catalog_id": "c2"},
+        {"relationship_id": "i.REL1", "name": "Song1", "artist": "Artist1", "catalog_id": "c1", **blank},
+        {"relationship_id": "i.REL2", "name": "Song2", "artist": "", "catalog_id": "c2", **blank},
     ]
     assert "amp-api.music.apple.com/v1/me/library/playlists/p.1/tracks?offset=100" in (
         responses.calls[1].request.url
@@ -1008,3 +1009,22 @@ def test_amp_api_reads_record_the_web_rail():
     amp_api.search_catalog_songs("x")
     assert amp_api.throttled_recently(rail=amp_api.WEB) is True
     assert amp_api.throttled_recently(rail=amp_api.API) is False
+
+
+@responses.activate
+def test_get_tracks_maps_the_sort_fields():
+    responses.add(
+        responses.GET,
+        f"{amp_api.AMP}/me/library/playlists/p.1/tracks",
+        json={"data": [{"id": "i.1", "attributes": {"name": "S", "albumName": "Al", "discNumber": 2, "trackNumber": 7, "releaseDate": "1999-05-01", "playParams": {"id": "c"}}}]},
+        status=200,
+    )
+    t = amp_api.get_tracks("p.1")[0]
+    assert (t["album"], t["disc"], t["track"], t["year"]) == ("Al", 2, 7, "1999")
+
+
+def test_resolve_playlist_prefers_an_exact_id_over_a_name(monkeypatch):
+    rows = [{"id": "p.A", "name": "p.Target", "canEdit": True}, {"id": "p.Target", "name": "Other", "canEdit": True}]
+    monkeypatch.setattr(amp_api, "list_playlists", lambda: rows)
+    monkeypatch.setattr(amp_api, "is_api_created", lambda pl: True)
+    assert amp_api.resolve_playlist("p.Target", api_created_only=False)["id"] == "p.Target"

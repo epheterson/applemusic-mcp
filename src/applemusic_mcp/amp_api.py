@@ -239,9 +239,14 @@ def resolve_playlist(name: str, api_created_only: bool = True) -> Optional[dict]
     match Music.app-made playlists — the web session can write those, and any rail
     can read/play them."""
     loose = None
-    for pl in list_playlists():
-        if api_created_only and not is_api_created(pl):
-            continue
+    wanted_id = name.strip()
+    rows = [pl for pl in list_playlists() if not api_created_only or is_api_created(pl)]
+    # A library playlist id (p.xxx) names it exactly (ids are case-sensitive), and
+    # wins over a playlist that happens to be named like an id.
+    for pl in rows:
+        if pl.get("id") == wanted_id:
+            return pl
+    for pl in rows:
         if _loose_eq(pl["name"], name):
             return pl
         if name.strip().lower() in pl["name"].strip().lower():
@@ -282,6 +287,11 @@ def get_tracks(playlist_id: str) -> Optional[list[dict]]:
                         "name": a.get("name", ""),
                         "artist": a.get("artistName", ""),
                         "catalog_id": pp.get("catalogId") or pp.get("id"),
+                        # For playlist(action='sort').
+                        "album": a.get("albumName", ""),
+                        "disc": a.get("discNumber") or 0,
+                        "track": a.get("trackNumber") or 0,
+                        "year": (a.get("releaseDate") or "")[:4],
                     }
                 )
             nxt = data.get("next")

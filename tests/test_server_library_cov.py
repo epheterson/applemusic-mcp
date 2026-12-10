@@ -267,7 +267,8 @@ class TestLibrarySearch:
         monkeypatch.setattr(
             server.asc, "search_library_page", lambda q, t, offset, limit: (True, [], 0, "")
         )
-        monkeypatch.setattr(server, "_has_developer_token", lambda: False)
+        monkeypatch.setattr(server, "_has_developer_token", lambda: True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
         monkeypatch.setattr(
             server,
             "get_user_preferences",

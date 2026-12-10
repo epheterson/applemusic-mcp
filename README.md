@@ -48,6 +48,7 @@ What each engine can do, and the level that turns it on. `✓` supported, `✗` 
 |Favorites list|✓|✗|✗|
 |**Playlist** create / add / remove / rename|✓|✓|—|
 |Playlist copy|✓|✗|—|
+|Playlist sort (as a sorted copy, or in place)|✓|✓ (web token)|—|
 |Playlist delete|✓|✓ (web token)|—|
 |Folders: single level + move in/out|✓|✓|—|
 |Folders: nested paths / tree / `path`|✓|✗|✗|
@@ -120,7 +121,7 @@ Seven action-based tools keep the MCP context small. Each takes an `action` and 
 
 | Tool | Actions |
 |---|---|
-| `playlist` | list, folders, tracks, search, create, add, copy, move, remove, delete, rename, path (playlists and folders) |
+| `playlist` | list, folders, tracks, search, create, add, copy, sort, move, remove, delete, rename, path (playlists and folders) |
 | `library` | search, add, browse, favorites, recently_played, recently_added, replay, rate, remove, snapshot |
 | `catalog` | search, resolve, album_tracks, album_details, song_details, artist_details, genres, suggestions |
 | `discover` | recommendations, heavy_rotation, charts, top_songs, similar_artists, personal_station, song_station |
@@ -147,6 +148,7 @@ applemusic-mcp reset --all --force   # full uninstall: also removes the .p8, pro
 
 - **Playing catalog songs in Music.app needs `--allow-ui`, an unlocked screen and Accessibility permission.** It clicks Play inside the app. Songs already in your library don't need any of this. Or, at `--level web`, set `mode="safari"` to play in Safari instead.
 - **Safari playback needs one real click to start.** The first time you play in a freshly-opened or reloaded Safari tab, the browser requires a genuine click before it will start audio (a standard autoplay rule — we don't fake it). Click ▶ once in the Apple Music tab, then play/pause/next all work hands-free. If a play command reports the queue is ready but the track sits at 0:00, that's this — give the tab one click.
+- **Sorting a playlist makes a sorted copy by default.** `playlist(action="sort", playlist="Road Trip", sort_by="artist")` creates "Road Trip (sorted by artist)"; `action="tracks"` with `sort_by` just shows it sorted. `in_place=True` reorders the original instead: Apple can't reorder playlists, so it backs the playlist up, empties and refills it in order, then deletes the backup (kept if anything fails). Each song's date added becomes today, and the change syncs to your devices and anyone you share it with. Smart and Apple Music playlists sort only as a copy.
 - **Brand-new playlists take a moment** to be addable over the API (cloud propagation). Existing ones are immediate.
 - **Apple Music Replay works in every flow, with less detail in some.** Replay itself has to be on for your account ([music.apple.com/replay](https://music.apple.com/replay)).
   - **Signed in** (`--level api` or higher): `library(action="replay")` reads every year and all-time straight from Apple, with play counts, minutes, and top albums and artists. `year="list"` shows each Replay playlist with its link and marks the ones in your library (JSON and CSV give `in_library` for each); `replay_action="add"` adds them (all, or one with `year=`).

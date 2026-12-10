@@ -986,6 +986,8 @@ _TOTAL_LINE = re.compile(r"total:(\d+)")
 # about a second; the whole playlist in one call can hit the 30s osascript
 # timeout on a 10k+ track playlist.
 _PLAYLIST_PAGE_SIZE = 500
+# Tracks copied one at a time when a refused range copy's stop point is unclear.
+_ONE_BY_ONE_STRETCH = 50
 
 
 def _clamp_track_offset(offset: int) -> Optional[int]:
@@ -1453,6 +1455,7 @@ def copy_playlist_tracks(source_id: str, dest_id: str) -> tuple[bool, Any]:
                     -- some tracks without an error.)
                     set countNow to count of tracks of destPlaylist
                     set landed to countNow - countBefore
+                    set oneByOne to false
                     if landed > 0 then
                         set lastID to persistent ID of track countNow of destPlaylist
                         -- `as list`: a one-track range gives a bare string otherwise
@@ -1471,16 +1474,35 @@ def copy_playlist_tracks(source_id: str, dest_id: str) -> tuple[bool, Any]:
                         end repeat
                         if hits > 1 then set stopAt to 0
                         if stopAt is 0 then
-                            -- Can't tell where it stopped: guessing could copy
-                            -- tracks twice, so skip the rest of the range and
-                            -- name it instead.
-                            set skipped to skipped & linefeed & "tracks " & pos & "-" & endPos
-                            set pos to endPos + 1
+                            -- Can't tell where it stopped, and guessing could
+                            -- copy tracks twice. Take back what this attempt
+                            -- added, then copy the next stretch one track at a
+                            -- time, which shows exactly which one is refused.
+                            -- (A stretch, not the whole range: single copies
+                            -- are slow, and the range copy resumes after it.)
+                            repeat with k from countNow to (countBefore + 1) by -1
+                                delete track k of destPlaylist
+                            end repeat
+                            set singleEnd to pos + {_ONE_BY_ONE_STRETCH - 1}
+                            if singleEnd > endPos then set singleEnd to endPos
+                            repeat with j from pos to singleEnd
+                                try
+                                    duplicate track j of targetPlaylist to destPlaylist
+                                on error
+                                    try
+                                        set skipped to skipped & linefeed & (name of track j of targetPlaylist)
+                                    on error
+                                        set skipped to skipped & linefeed & "track " & j
+                                    end try
+                                end try
+                            end repeat
+                            set pos to singleEnd + 1
+                            set oneByOne to true
                         else
                             set pos to pos + stopAt
                         end if
                     end if
-                    if pos is less than or equal to endPos then
+                    if not oneByOne and pos is less than or equal to endPos then
                         try
                             set skipped to skipped & linefeed & (name of track pos of targetPlaylist)
                         on error
@@ -1544,131 +1566,173 @@ def create_playlist(name: str, description: str = "") -> tuple[bool, str]:
     return run_applescript(script)
 
 
-def _resolve_folder_path_applescript(path: str) -> str:
-    """Generate AppleScript to resolve a slash-separated folder path.
+# Re-raises only errors where Music itself failed: not running, timed out, Automation denied.
+_RETHROW_IF_MUSIC_FAILED = (
+    "            on error errMsg number errNum\n"
+    "                if errNum is in {-600, -609, -1712, -1743, -10810} then "
+    "error errMsg number errNum"
+)
 
-    e.g. "Summer/Chill/Deep" resolves to the "Deep" folder inside "Chill" inside "Summer".
-    Sets `targetFolder` to the resolved folder playlist.
 
-    Args:
-        path: Slash-separated folder path
+def _folder_path_applescript(path: str, *, create_missing: bool) -> str:
+    """Generate AppleScript that walks a slash-separated folder path into `targetFolder`.
 
-    Returns:
-        AppleScript code block that sets targetFolder
+    e.g. "Summer/Chill/Deep" is the "Deep" folder inside "Chill" inside the top-level
+    "Summer". A one-part path prefers a top-level folder but falls back to a nested one
+    of that name. A level naming several folders returns an "ERROR:" string, as does a
+    missing level unless `create_missing` is set, which creates it.
     """
     parts = [p.strip() for p in path.split("/") if p.strip()]
     if not parts:
         return '        return "ERROR:Empty folder path"'
 
-    safe_parts = [_escape_for_applescript(p) for p in parts]
-
-    if len(safe_parts) == 1:
-        return f"""        try
-            set targetFolder to first folder playlist whose name is "{safe_parts[0]}"
-        on error
-            return "ERROR:Folder not found: {safe_parts[0]}"
-        end try"""
-
-    # Multi-level: walk down the tree
-    lines = []
-    lines.append(
-        f"""        try
-            set targetFolder to first folder playlist whose name is "{safe_parts[0]}"
-        on error
-            return "ERROR:Folder not found: {safe_parts[0]}"
-        end try"""
-    )
-
-    for part in safe_parts[1:]:
-        lines.append(
-            f"""        try
-            set targetFolder to first folder playlist of targetFolder whose name is "{part}"
-        on error
-            return "ERROR:Subfolder not found: {part}"
-        end try"""
+    # Music has no `folder playlist of <folder>` element, so a child is found by
+    # comparing each same-named folder's parent with the folder above it.
+    blocks = []
+    for depth, part in enumerate(_escape_for_applescript(p) for p in parts):
+        find = f"""        set namedFolders to every folder playlist whose name is "{part}"
+        set matches to {{}}
+"""
+        make = f'set targetFolder to make new folder playlist with properties {{name:"{part}"}}'
+        if depth == 0:
+            find += f"""        repeat with f in namedFolders
+            try
+                get parent of f
+{_RETHROW_IF_MUSIC_FAILED}
+                set end of matches to contents of f
+            end try
+        end repeat"""
+            if len(parts) == 1:
+                find += """
+        if matches is {} then set matches to namedFolders"""
+            not_found = f"Folder not found: {part}"
+        else:
+            find += f"""        set parentFolder to targetFolder
+        set parentID to persistent ID of parentFolder
+        repeat with f in namedFolders
+            try
+                if persistent ID of parent of f is parentID then set end of matches to contents of f
+{_RETHROW_IF_MUSIC_FAILED}
+            end try
+        end repeat"""
+            # `move <folder> to <folder>` reports success but doesn't stick, so
+            # a missing level is made inside its parent directly.
+            make = (
+                f"set targetFolder to make new folder playlist at parentFolder "
+                f'with properties {{name:"{part}"}}'
+            )
+            not_found = f"Subfolder not found: {part}"
+        remedy = "Use its full path or rename one." if len(parts) == 1 else "Rename one."
+        refusal = f"folders named {part} match; refusing to pick one. {remedy}"
+        missing = make if create_missing else f'return "ERROR:{not_found}"'
+        blocks.append(
+            f"""{find}
+        if (count of matches) > 1 then return "ERROR:" & (count of matches) & " {refusal}"
+        if matches is {{}} then
+            {missing}
+        else
+            set targetFolder to item 1 of matches
+        end if"""
         )
+    script = "\n".join(blocks)
+    if len(parts) == 1 and _PERSISTENT_ID_RE.match(parts[0]):
+        # A folder's persistent ID, like the playlist inputs; a folder that
+        # happens to be named like an ID still resolves by name.
+        indented = "\n".join("    " + line if line else line for line in script.split("\n"))
+        script = f"""        set targetFolder to missing value
+        try
+            set targetFolder to first folder playlist whose persistent ID is "{parts[0]}"
+        end try
+        if targetFolder is missing value then
+{indented}
+        end if"""
+    return script
 
-    return "\n".join(lines)
+
+def _resolve_folder_path_applescript(path: str) -> str:
+    """Generate AppleScript that sets `targetFolder` to an existing folder path."""
+    return _folder_path_applescript(path, create_missing=False)
 
 
 def get_folder_tree() -> tuple[bool, str]:
-    """Get the folder hierarchy as indented text (up to 3 levels deep).
+    """The folder hierarchy as indented text, at any depth.
 
-    Note: Currently hardcoded to display root folders, their immediate
-    subfolders, and playlists within those subfolders. Deeper nesting
-    is not shown in the tree output (though it can be created and
-    navigated via slash paths).
-
-    Returns:
-        Tuple of (success, indented tree string)
+    One script reads every folder and playlist with its parent's persistent ID;
+    the tree is built here. Matching parents by name put the playlists of one
+    folder under another folder of the same name.
     """
     script = """
     tell application "Music"
-        set output to ""
-        set allFolders to every folder playlist
-        set allPlaylists to (every user playlist) & (every subscription playlist)
-
-        -- Build tree: for each folder, list its children
-        repeat with f in allFolders
-            set fName to name of f
-            -- Check if this folder has a parent (is nested)
+        set rows to {}
+        set folderIDs to {}
+        repeat with f in (every folder playlist)
+            set fid to persistent ID of f
+            set end of folderIDs to fid
+            set pid to ""
             try
-                set pName to name of parent of f
-                -- Skip nested folders in top-level listing, they'll appear under parent
-            on error
-                -- Top-level folder
-                set output to output & "[" & fName & "]" & linefeed
-                -- List folder's direct children
-                repeat with p in allPlaylists
-                    try
-                        if name of parent of p is fName then
-                            set output to output & "  " & name of p & linefeed
-                        end if
-                    end try
-                end repeat
-                -- List nested folders
-                repeat with f2 in allFolders
-                    try
-                        if name of parent of f2 is fName then
-                            set output to output & "  [" & name of f2 & "]" & linefeed
-                            -- One more level deep
-                            repeat with p2 in allPlaylists
-                                try
-                                    if name of parent of p2 is name of f2 then
-                                        set output to output & "    " & name of p2 & linefeed
-                                    end if
-                                end try
-                            end repeat
-                        end if
-                    end try
-                end repeat
+                set pid to persistent ID of parent of f
             end try
+            set end of rows to "F" & tab & fid & tab & pid & tab & name of f
         end repeat
-
-        -- Top-level playlists (no parent folder)
-        repeat with p in allPlaylists
-            try
-                set pParent to parent of p
-                -- Has parent, skip (already listed under folder)
-            on error
-                -- Check it's not a folder itself
-                set isFolder to false
-                repeat with f in allFolders
-                    if name of f is name of p then
-                        set isFolder to true
-                        exit repeat
-                    end if
-                end repeat
-                if not isFolder then
-                    set output to output & name of p & linefeed
-                end if
-            end try
+        repeat with p in ((every user playlist) & (every subscription playlist))
+            set ppid to persistent ID of p
+            if folderIDs does not contain ppid then
+                set pid to ""
+                try
+                    set pid to persistent ID of parent of p
+                end try
+                set end of rows to "P" & tab & ppid & tab & pid & tab & name of p
+            end if
         end repeat
-
-        return output
+        -- Rows end with character id 30 (record separator), so a name with
+        -- a line break can't split a row.
+        set AppleScript's text item delimiters to (character id 30)
+        return rows as text
     end tell
     """
-    return run_applescript(script)
+    success, output = run_applescript(script)
+    if not success:
+        return success, output
+
+    folders: dict[str, str] = {}
+    children: dict[str, list[tuple[str, str, str]]] = {}
+    order: list[tuple[str, str, str, str]] = []
+    for line in output.split("\x1e"):
+        fields = line.split("\t", 3)
+        if len(fields) != 4:
+            continue
+        kind, item_id, parent_id, name = fields
+        name = " ".join(name.split("\n")).strip("\r")
+        order.append((kind, item_id, parent_id, name))
+        if kind == "F":
+            folders[item_id] = name
+    for kind, item_id, parent_id, name in order:
+        # A parent we can't see (shouldn't happen) is treated as top level.
+        key = parent_id if parent_id in folders else ""
+        children.setdefault(key, []).append((kind, item_id, name))
+
+    out: list[str] = []
+
+    def walk(folder_id: str, depth: int) -> None:
+        kids = children.get(folder_id, [])
+        pad = "  " * depth
+        for kind, _, name in kids:
+            if kind == "P":
+                out.append(pad + name)
+        for kind, item_id, name in kids:
+            if kind == "F":
+                out.append(f"{pad}[{name}]")
+                walk(item_id, depth + 1)
+
+    top = children.get("", [])
+    for kind, item_id, name in top:
+        if kind == "F":
+            out.append(f"[{name}]")
+            walk(item_id, 1)
+    for kind, _, name in top:
+        if kind == "P":
+            out.append(name)
+    return True, "\n".join(out)
 
 
 def create_folder_path(path: str) -> tuple[bool, str]:
@@ -1682,45 +1746,19 @@ def create_folder_path(path: str) -> tuple[bool, str]:
     Returns:
         Tuple of (success, leaf folder ID or error)
     """
-    parts = [p.strip() for p in path.split("/") if p.strip()]
-    if not parts:
+    if not any(p.strip() for p in path.split("/")):
         return False, "Empty folder path"
 
-    safe_parts = [_escape_for_applescript(p) for p in parts]
-
-    # Build AppleScript that creates each level
-    create_lines = []
-    for i, part in enumerate(safe_parts):
-        if i == 0:
-            # Top-level: create if not exists
-            create_lines.append(
-                f"""
-        try
-            set folder{i} to first folder playlist whose name is "{part}"
-        on error
-            set folder{i} to make new folder playlist with properties {{name:"{part}"}}
-        end try"""
-            )
-        else:
-            # Nested: create inside parent if not exists
-            create_lines.append(
-                f"""
-        try
-            set folder{i} to first folder playlist of folder{i-1} whose name is "{part}"
-        on error
-            set folder{i} to make new folder playlist with properties {{name:"{part}"}}
-            move folder{i} to folder{i-1}
-        end try"""
-            )
-
-    last_idx = len(safe_parts) - 1
     script = f"""
     tell application "Music"
-{"".join(create_lines)}
-        return persistent ID of folder{last_idx}
+{_folder_path_applescript(path, create_missing=True)}
+        return persistent ID of targetFolder
     end tell
     """
-    return run_applescript(script)
+    success, output = run_applescript(script)
+    if output.startswith("ERROR:"):
+        return False, output[6:]
+    return success, output
 
 
 def create_folder(name: str) -> tuple[bool, str]:
@@ -1757,6 +1795,9 @@ def move_to_folder(item_name: str, folder_path: str) -> tuple[bool, str]:
     tell application "Music"
 {_resolve_folder_path_applescript(folder_path)}
 {_unambiguous_playlist_applescript(safe_item)}
+        -- Music reports success moving a folder into a folder, but the move
+        -- doesn't stick. Refuse rather than claim it worked.
+        if class of targetPlaylist is folder playlist then return "ERROR:Music.app can't move a folder into another folder by script. Drag it there in Music.app, or create the folder path you want and move the playlists into it."
         move targetPlaylist to targetFolder
         return "Moved '" & name of targetPlaylist & "' to folder '" & name of targetFolder & "'"
     end tell
@@ -1798,11 +1839,18 @@ def move_to_root(item_name: str) -> tuple[bool, str]:
         set origName to name of targetPlaylist
         set tempName to origName & " _MOVING_"
         set newPlaylist to make new user playlist with properties {{name:tempName}}
-        try
-            repeat with t in tracks of targetPlaylist
+        set wanted to count of tracks of targetPlaylist
+        repeat with t in tracks of targetPlaylist
+            try
                 duplicate t to newPlaylist
-            end repeat
-        end try
+            end try
+        end repeat
+        -- Delete the original only if every song made it into the copy.
+        set got to count of tracks of newPlaylist
+        if got is not wanted then
+            delete newPlaylist
+            return "ERROR:Music.app copied " & got & " of " & wanted & " songs, so '" & origName & "' was left where it is (nothing lost)."
+        end if
         delete targetPlaylist
         set name of newPlaylist to origName
         return "Moved '" & origName & "' to top level (playlist recreated)"
@@ -5059,3 +5107,189 @@ def library_diff(before: dict, after: dict) -> dict:
         result["is_clean"] = False
 
     return result
+
+
+# --- playlist sort --------------------------------------------------------
+
+_SORT_ROWS_FIELDS = ("name", "artist", "album", "disc", "track", "year")
+
+
+def get_playlist_sort_rows(persistent_id: str) -> tuple[bool, Any]:
+    """The playlist's kind ("user", "smart" or "subscription") and one row per
+    track, in playlist order: {name, artist, album, disc, track, year}.
+
+    Each field is one Apple Event for the whole playlist, so this stays fast
+    on long playlists. Returns (True, (kind, rows)) or (False, error)."""
+    safe = _escape_for_applescript(persistent_id)
+    script = f"""
+    tell application "Music"
+        try
+            set p to first playlist whose persistent ID is "{safe}"
+        on error
+            return "ERROR:Playlist not found"
+        end try
+        set plKind to "user"
+        if class of p is subscription playlist then
+            set plKind to "subscription"
+        else if class of p is not user playlist then
+            set plKind to "other"
+        else if smart of p then
+            set plKind to "smart"
+        end if
+        set c to count of tracks of p
+        if c is 0 then return plKind
+        set f1 to name of every track of p
+        set f2 to artist of every track of p
+        set f3 to album of every track of p
+        set f4 to disc number of every track of p
+        set f5 to track number of every track of p
+        set f6 to year of every track of p
+        set rows to {{plKind}}
+        set us to (character id 31)
+        repeat with i from 1 to c
+            set end of rows to (item i of f1) & us & (item i of f2) & us & (item i of f3) & us & ((item i of f4) as text) & us & ((item i of f5) as text) & us & ((item i of f6) as text)
+        end repeat
+        set AppleScript's text item delimiters to (character id 30)
+        return rows as text
+    end tell
+    """
+    success, output = run_applescript(script)
+    if not success:
+        return False, output
+    if output.startswith("ERROR:"):
+        return False, output[6:]
+    kind, *lines = output.split("\x1e")
+    rows = []
+    for line in lines:
+        fields = line.split("\x1f")
+        if len(fields) != len(_SORT_ROWS_FIELDS):
+            return False, f"Unexpected reply from Music.app: {line[:80]}"
+        rows.append(dict(zip(_SORT_ROWS_FIELDS, fields)))
+    return True, (kind.strip(), rows)
+
+
+# Tracks copied per osascript call when copying in a given order.
+_ORDERED_COPY_PAGE = 50
+
+
+def copy_tracks_in_order(
+    source_id: str, dest_id: str, indices: list[int], expected_count: int
+) -> tuple[bool, Any]:
+    """Duplicate source tracks into dest in the order of ``indices`` (1-based
+    track positions in the source). Each page checks the source still has
+    ``expected_count`` tracks, since positions are only valid if it hasn't
+    changed. A track Music.app refuses is skipped and named.
+
+    Returns (True, (tracks_in_destination, refused_names)) or (False, error)."""
+    safe_source = _escape_for_applescript(source_id)
+    safe_dest = _escape_for_applescript(dest_id)
+    refused: list[str] = []
+    copied = 0
+    for start in range(0, len(indices), _ORDERED_COPY_PAGE):
+        page = indices[start : start + _ORDERED_COPY_PAGE]
+        listed = ", ".join(str(int(i)) for i in page)
+        script = f"""
+    tell application "Music"
+        try
+            set src to first playlist whose persistent ID is "{safe_source}"
+            set dest to first user playlist whose persistent ID is "{safe_dest}"
+        on error
+            return "ERROR:Playlist not found"
+        end try
+        if (count of tracks of src) is not {int(expected_count)} then return "ERROR:CHANGED"
+        set skipped to ""
+        repeat with i in {{{listed}}}
+            set n to contents of i
+            try
+                duplicate track n of src to dest
+            on error
+                try
+                    set skipped to skipped & linefeed & (name of track n of src)
+                on error
+                    set skipped to skipped & linefeed & "track " & n
+                end try
+            end try
+        end repeat
+        return ((count of tracks of dest) as text) & skipped
+    end tell
+    """
+        success, output = run_applescript(script)
+        if not success:
+            return False, output
+        if output == "ERROR:CHANGED":
+            return False, _PLAYLIST_CHANGED
+        if output.startswith("ERROR:"):
+            return False, output[6:]
+        header, *names = output.split("\n")
+        try:
+            copied = int(header)
+        except ValueError:
+            return False, f"Unexpected reply from Music.app: {output[:80]}"
+        refused.extend(names)
+    return True, (copied, refused)
+
+
+def clear_playlist(persistent_id: str) -> tuple[bool, Any]:
+    """Remove every track from a user playlist (the songs stay in the library),
+    in ranges from the end. Returns (True, tracks_left) or (False, error)."""
+    safe = _escape_for_applescript(persistent_id)
+    script = f"""
+    tell application "Music"
+        try
+            set p to first user playlist whose persistent ID is "{safe}"
+        on error
+            return "ERROR:Playlist not found"
+        end try
+        if smart of p then return "ERROR:Smart playlists can't be edited"
+        repeat 400 times
+            set n to count of tracks of p
+            if n is 0 then exit repeat
+            set a to n - 499
+            if a < 1 then set a to 1
+            delete (tracks a thru n of p)
+        end repeat
+        return (count of tracks of p) as text
+    end tell
+    """
+    success, output = run_applescript(script)
+    if not success:
+        return False, output
+    if output.startswith("ERROR:"):
+        return False, output[6:]
+    try:
+        return True, int(output)
+    except ValueError:
+        return False, f"Unexpected reply from Music.app: {output[:80]}"
+
+
+def delete_playlist_by_id(persistent_id: str) -> tuple[bool, str]:
+    """Delete exactly the user playlist with this persistent ID; no name fallback."""
+    safe = _escape_for_applescript(persistent_id)
+    script = f"""
+    tell application "Music"
+        try
+            set p to first user playlist whose persistent ID is "{safe}"
+        on error
+            return "ERROR:Playlist not found"
+        end try
+        set nm to name of p
+        delete p
+        return "Deleted playlist: " & nm
+    end tell
+    """
+    success, output = run_applescript(script)
+    if output.startswith("ERROR:"):
+        return False, output[6:]
+    return success, output
+
+
+def playlist_track_count(persistent_id: str) -> Optional[int]:
+    """Number of tracks in the playlist with this persistent ID, or None."""
+    safe = _escape_for_applescript(persistent_id)
+    ok, out = run_applescript(
+        f'tell application "Music" to count tracks of (first playlist whose persistent ID is "{safe}")'
+    )
+    try:
+        return int(out) if ok else None
+    except ValueError:
+        return None

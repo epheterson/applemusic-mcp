@@ -1180,7 +1180,7 @@ class TestPlaylistMoveSubscription:
 class TestPlaylistCreateInFolder:
     def test_success_single_level_folder(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-        monkeypatch.setattr(server.asc, "create_folder", lambda name: (True, "f.fld"))
+        monkeypatch.setattr(server.asc, "create_folder_path", lambda path: (True, "f.fld"))
         monkeypatch.setattr(
             server.asc, "create_playlist", lambda name, desc="": (True, "PERSIST01")
         )
@@ -1200,16 +1200,31 @@ class TestPlaylistCreateInFolder:
         result = server._playlist_create_in_folder("My PL", "Summer/Chill")
         assert "Created" in result
 
+    def test_folder_failure_creates_no_playlist(self, monkeypatch):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(
+            server.asc, "create_folder_path", lambda path: (False, "AppleScript timed out")
+        )
+        created = []
+        monkeypatch.setattr(
+            server.asc,
+            "create_playlist",
+            lambda name, desc="": created.append(name) or (True, "PERSIST01"),
+        )
+        result = server._playlist_create_in_folder("My PL", "Summer")
+        assert result == "Error creating folder 'Summer': AppleScript timed out"
+        assert created == []
+
     def test_create_fails(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-        monkeypatch.setattr(server.asc, "create_folder", lambda name: (True, "f.fld"))
+        monkeypatch.setattr(server.asc, "create_folder_path", lambda path: (True, "f.fld"))
         monkeypatch.setattr(server.asc, "create_playlist", lambda name, desc="": (False, "error"))
         result = server._playlist_create_in_folder("My PL", "Summer")
         assert "Error" in result
 
     def test_move_fails_rolls_back(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-        monkeypatch.setattr(server.asc, "create_folder", lambda name: (True, "f.fld"))
+        monkeypatch.setattr(server.asc, "create_folder_path", lambda path: (True, "f.fld"))
         monkeypatch.setattr(
             server.asc, "create_playlist", lambda name, desc="": (True, "PERSIST01")
         )
@@ -2160,7 +2175,7 @@ class TestPlaylistDispatcher:
     def test_action_create_folder_and_name(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_engine", lambda: "native")
-        monkeypatch.setattr(server.asc, "create_folder", lambda name: (True, "f.fld1"))
+        monkeypatch.setattr(server.asc, "create_folder_path", lambda path: (True, "f.fld1"))
         monkeypatch.setattr(
             server.asc, "create_playlist", lambda name, desc="": (True, "PERSIST01")
         )
@@ -2621,7 +2636,7 @@ class TestPlaylistAddIdsWithNoToken:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
-        monkeypatch.setattr(server, "_has_developer_token", lambda: False)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
         monkeypatch.setattr(
             server,
             "get_user_preferences",
@@ -2635,7 +2650,7 @@ class TestPlaylistAddIdsWithNoToken:
         )
         # Catalog ID input
         result = server._playlist_add("My PL", "1234567890")
-        assert "Error" in result or "token" in result.lower() or "login --dev" in result
+        assert "Track IDs require an API token" in result
 
     def test_all_tracks_duplicate_returns_no_tracks_added(self, monkeypatch):
         """When all tracks are skipped as duplicates."""
@@ -3681,7 +3696,7 @@ class TestPlaylistAddAppleScriptIds:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
-        monkeypatch.setattr(server, "_has_developer_token", lambda: True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         monkeypatch.setattr(server.asc, "track_exists_in_playlist", lambda pl, n, a: (True, False))
         monkeypatch.setattr(
@@ -3717,7 +3732,7 @@ class TestPlaylistAddAppleScriptIds:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
-        monkeypatch.setattr(server, "_has_developer_token", lambda: True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         responses_lib.add(
             responses_lib.GET,
@@ -4236,7 +4251,7 @@ class TestPlaylistAddAlbum:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
-        monkeypatch.setattr(server, "_has_developer_token", lambda: True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         monkeypatch.setattr(server.asc, "track_exists_in_playlist", lambda pl, n, a: (True, False))
@@ -4324,7 +4339,7 @@ class TestPlaylistAddAlbum:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
-        monkeypatch.setattr(server, "_has_developer_token", lambda: True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         monkeypatch.setattr(server.asc, "track_exists_in_playlist", lambda pl, n, a: (True, False))
@@ -4391,7 +4406,7 @@ class TestPlaylistAddAlbum:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
-        monkeypatch.setattr(server, "_has_developer_token", lambda: True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         responses_lib.add(
@@ -4421,7 +4436,7 @@ class TestPlaylistAddAlbum:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
-        monkeypatch.setattr(server, "_has_developer_token", lambda: True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         responses_lib.add(
@@ -4449,7 +4464,7 @@ class TestPlaylistAddAlbum:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
-        monkeypatch.setattr(server, "_has_developer_token", lambda: False)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
         monkeypatch.setattr(
             server,
             "get_user_preferences",
@@ -4473,7 +4488,7 @@ class TestPlaylistAddAlbum:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
-        monkeypatch.setattr(server, "_has_developer_token", lambda: True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         responses_lib.add(
@@ -4564,7 +4579,7 @@ class TestPlaylistAddIdsAppleScriptMode:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
-        monkeypatch.setattr(server, "_has_developer_token", lambda: True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         # Add to library ok
@@ -4601,7 +4616,7 @@ class TestPlaylistAddIdsAppleScriptMode:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
-        monkeypatch.setattr(server, "_has_developer_token", lambda: True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         responses_lib.add(
@@ -4639,7 +4654,7 @@ class TestPlaylistAddIdsAppleScriptMode:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
-        monkeypatch.setattr(server, "_has_developer_token", lambda: True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         responses_lib.add(
@@ -4679,7 +4694,7 @@ class TestPlaylistAddIdsAppleScriptMode:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
-        monkeypatch.setattr(server, "_has_developer_token", lambda: True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         responses_lib.add(
@@ -4720,7 +4735,7 @@ class TestPlaylistAddIdsAppleScriptMode:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
-        monkeypatch.setattr(server, "_has_developer_token", lambda: True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         responses_lib.add(
@@ -5620,7 +5635,7 @@ class TestPlaylistAddRemainingCoverage:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
-        monkeypatch.setattr(server, "_has_developer_token", lambda: True)
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         monkeypatch.setattr(
             server,
