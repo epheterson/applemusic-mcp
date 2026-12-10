@@ -131,6 +131,6 @@ def test_move_to_root_keeps_the_original_when_the_copy_is_short(monkeypatch):
     seen = _scripts(monkeypatch, "ERROR:x")
     asc.move_to_root("Chill")
     script = seen[0]
-    check = script.index("count of tracks of newPlaylist")
-    assert check < script.index("delete targetPlaylist")
-    assert "delete newPlaylist" in script
+    guard = script.index("if got is not wanted then")
+    bail = script.index("return \"ERROR:", guard)
+    assert guard < script.index("delete newPlaylist") < bail < script.index("delete targetPlaylist")

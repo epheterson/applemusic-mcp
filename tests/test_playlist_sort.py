@@ -267,6 +267,7 @@ def web(monkeypatch):
         fake.original = list(tracks)
         monkeypatch.setattr(server, "_write_rail", lambda op: "web")
         monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
+        monkeypatch.setattr(server.time, "sleep", lambda s: None)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda n: ("p.SRC", None))
         for fn in ("list_playlists", "get_tracks", "create_playlist", "add_tracks", "remove_track", "delete_playlist"):
             monkeypatch.setattr(server.amp_api, fn, getattr(fake, fn))
@@ -455,3 +456,98 @@ def test_sort_still_defaults_to_artist(music):
     fake = music()
     server.playlist(action="sort", playlist="Mix")
     assert fake.pl["NEW1"]["name"] == "Mix (sorted by artist)"
+
+
+# --- PR #91 bot findings ---
+
+
+def test_in_place_stops_if_the_playlist_changed_before_clearing(music, monkeypatch):
+    fake = music()
+    real = fake.copy_in_order
+
+    def copy_then_user_adds(src, dest, idx, expected):
+        out = real(src, dest, idx, expected)
+        fake.pl["SRC"]["tracks"].append(_row("c", "C"))  # someone adds a song meanwhile
+        return out
+
+    monkeypatch.setattr(server.asc, "copy_tracks_in_order", copy_then_user_adds)
+    out = server._playlist_sort("Mix", in_place=True)
+    assert out.startswith("Error") and "changed" in out
+    assert names(fake, "SRC") == ["b", "z", "a", "c"]  # nothing lost
+    assert "NEW1" in fake.pl
+
+
+def test_in_place_checks_the_backup_holds_the_planned_songs(music, monkeypatch):
+    fake = music()
+
+    def wrong_order(src, dest, idx, expected):
+        fake.pl[dest]["tracks"] = [dict(t) for t in fake.pl[src]["tracks"]]  # unsorted
+        return True, (expected, [])
+
+    monkeypatch.setattr(server.asc, "copy_tracks_in_order", wrong_order)
+    out = server._playlist_sort("Mix", in_place=True)
+    assert out.startswith("Error") and names(fake, "SRC") == ["b", "z", "a"]
+
+
+def test_in_place_refuses_when_the_name_check_fails(music, monkeypatch):
+    fake = music()
+    monkeypatch.setattr(server, "_resolve_playlist", lambda p: server.ResolvedPlaylist(raw_input=p, applescript_name="Mix"))
+    monkeypatch.setattr(server.asc, "get_playlist_names", lambda: (False, "timeout"))
+    out = server._playlist_sort("Mix", in_place=True)
+    assert out.startswith("Error") and list(fake.pl) == ["SRC"]
+
+
+def test_backup_names_differ_across_runs(music, monkeypatch):
+    fake = music()
+    fake.fail.add("copy_all")
+    stamps = iter(["2026-12-09 22.00.00", "2026-12-09 22.00.01"])
+    monkeypatch.setattr(server.time, "strftime", lambda fmt: next(stamps))
+    server._playlist_sort("Mix", in_place=True)
+    fake.pl["SRC"]["tracks"] = [dict(t) for t in UNSORTED]
+    server._playlist_sort("Mix", in_place=True)
+    backups = [p["name"] for k, p in fake.pl.items() if k != "SRC"]
+    assert backups == ["Mix (backup before sort 2026-12-09 22.00.00)", "Mix (backup before sort 2026-12-09 22.00.01)"]
+
+
+def test_sorted_view_honors_filter(music):
+    music()
+    out = server.playlist(action="tracks", playlist="Mix", sort_by="artist", filter="b")
+    assert "B —" in out and "Album A" not in out
+
+
+def test_accented_names_sort_under_their_letter():
+    from applemusic_mcp import playlist_sort
+    rows = [_row("x", "Zed"), _row("y", "Élise"), _row("z", "Eagles")]
+    assert [rows[i]["artist"] for i in playlist_sort.order(rows, "artist")] == ["Eagles", "Élise", "Zed"]
+
+
+def test_web_in_place_stops_if_the_playlist_changed(web, monkeypatch):
+    fake = web()
+    real = fake.add_tracks
+
+    def add_then_user_adds(pid, items):
+        out = real(pid, items)
+        if pid == "p.NEW1":
+            fake.pl["p.SRC"]["tracks"].append(dict(WEB_UNSORTED[0]))
+        return out
+
+    monkeypatch.setattr(server.amp_api, "add_tracks", add_then_user_adds)
+    out = server._playlist_sort("Mix", in_place=True)
+    assert out.startswith("Error") and "changed" in out
+    assert len(fake.pl["p.SRC"]["tracks"]) == 4
+
+
+def test_web_sort_retries_adds_while_a_new_playlist_propagates(web, monkeypatch):
+    fake = web()
+    real = fake.add_tracks
+    tries = {"n": 0}
+
+    def not_ready_yet(pid, items):
+        tries["n"] += 1
+        if pid == "p.NEW1" and tries["n"] == 1:
+            return False, "HTTP 404"
+        return real(pid, items)
+
+    monkeypatch.setattr(server.amp_api, "add_tracks", not_ready_yet)
+    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+    assert server._playlist_sort("Mix").startswith("Created")

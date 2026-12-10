@@ -26,7 +26,7 @@ Nested folders work, adds by ID work with just the web sign-in, and names in eve
 - **Chinese, Japanese, Korean and Cyrillic names** no longer all match each other.
 - **Removing one copy of a repeated song** over the web API keeps the other copies.
 - **Moving a playlist out of a folder** no longer deletes it when Music.app refuses a song partway through.
-- **Two playlists with the same name** are refused with their IDs on every path, not guessed.
+- **Two playlists with the same name** are refused with their IDs on macOS, and when adding or sorting over the web API, not guessed.
 - **Moving a folder into a folder** is refused instead of reporting a move that didn't happen.
 - **Copying a playlist** no longer skips up to 500 tracks after a song Music.app refuses.
 

@@ -51,3 +51,8 @@ def test_emoji_only_query_does_not_match_anything():
     items = [{"name": "Chill"}, {"name": "Gym"}]
     matched, _ = server._fuzzy_match_entity("🔥", items, lambda x: x["name"])
     assert matched is None
+
+
+def test_vowel_signs_keep_titles_apart():
+    assert server._strip_symbols("किताब") != server._strip_symbols("कतब")
+    assert server._strip_symbols("Itʼs a song!") == "Its a song"

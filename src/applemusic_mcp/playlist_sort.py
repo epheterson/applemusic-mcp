@@ -6,6 +6,7 @@ the row indexes in sorted order; ties keep their original order."""
 from __future__ import annotations
 
 import re
+import unicodedata
 
 SORT_KEYS = ("artist", "album", "title", "year")
 
@@ -14,7 +15,10 @@ _THE = re.compile(r"^the\s+", re.IGNORECASE)
 
 def _text(value: object) -> tuple[int, str]:
     """Case-insensitive, a leading "The " ignored (as Music.app sorts), blank last."""
-    s = _THE.sub("", str(value or "").strip()).casefold()
+    s = _THE.sub("", str(value or "").strip())
+    # Accents sort under their base letter ("Élise" with the E's), as Music.app does.
+    s = "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
+    s = s.casefold()
     return (1, "") if not s else (0, s)
 
 

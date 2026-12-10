@@ -284,7 +284,12 @@ def _strip_symbols(s: str) -> str:
     """Remove punctuation and emoji, keeping letters and digits of every script.
     The modifier apostrophes (U+02B9–U+02BF) are letters to Unicode but quotes in
     a title ("Itʼs"), so they go too."""
-    return re.sub(r"[^\w\s]|_|[\u02b9-\u02bf]", "", s)
+    # Combining marks stay: in Devanagari or Thai a vowel sign is part of the
+    # word, and dropping it would make different titles equal.
+    return "".join(
+        c for c in s
+        if (c.isspace() or unicodedata.category(c)[0] in "LNM") and not "\u02b9" <= c <= "\u02bf"
+    )
 
 
 def _normalize_with_tracking(name: str) -> tuple[list[str], list[str]]:
@@ -2122,7 +2127,8 @@ def _find_api_playlist_by_name(name: str) -> tuple[str | None, FuzzyMatchResult 
                 timeout=REQUEST_TIMEOUT,
             )
             if response.status_code != 200:
-                break
+                # A partial list can't prove a name is unique; resolve nothing.
+                return None, None
 
             playlists = response.json().get("data", [])
             if not playlists:
@@ -5142,6 +5148,10 @@ def _sort_plan(rows: list[dict], label: str, sort_by: str, dry_run: bool):
     return idx, None
 
 
+def _sort_key_row(r: dict) -> tuple:
+    return tuple(str(r.get(k, "")) for k in ("name", "artist", "album", "disc", "track", "year"))
+
+
 def _sort_copy_name(label: str, sort_by: str, new_name: str, in_place: bool) -> str:
     if in_place:
         # Unique per run, so a backup kept by a failed run is never confused
@@ -5198,9 +5208,16 @@ def _playlist_sort_native(
         if resolved.fuzzy_match:
             return _SORT_EXACT.format(query=playlist, name=label)
         ok_names, names = asc.get_playlist_names()
-        same = sum(1 for n in names if n.lower() == label.lower()) if ok_names else 0
+        if not ok_names:
+            return (
+                f"Error: couldn't confirm '{label}' is the only playlist with that name, "
+                "so it wasn't touched. Try again, or pass the playlist's ID."
+            )
+        same = sum(1 for n in names if n.lower() == label.lower())
         if same > 1:
             return _same_name_error(label, same)
+        if same == 0:
+            return _SORT_EXACT.format(query=playlist, name=label)
     src_id = resolved.persistent_id
     if not src_id:
         ok, src_id = asc.get_playlist_persistent_id(resolved.applescript_name or playlist)
@@ -5255,10 +5272,26 @@ def _playlist_sort_native(
             f"{len(rows)} songs, so '{label}' was left unchanged rather than lose any."
             f"{refused_note} The sorted copy is kept; delete it if you don't want it."
         ))
+    planned = [_sort_key_row(rows[i]) for i in idx]
+    ok, got = asc.get_playlist_sort_rows(copy_id)
+    if not ok or [_sort_key_row(r) for r in got[1]] != planned:
+        return _sort_failed(label, sort_by, copy_name, copy_id, (
+            f"Error: the sorted backup '{copy_name}' (ID: {copy_id}) doesn't hold the "
+            f"planned order, so '{label}' was left unchanged. The backup is kept; delete "
+            "it if you don't want it."
+        ))
     keep = (
         f" The backup '{copy_name}' (ID: {copy_id}) has all {len(rows)} songs in sorted "
         "order and was kept."
     )
+    # Last look before the destructive step: a song added or moved since the read
+    # would be lost by the refill.
+    ok, got = asc.get_playlist_sort_rows(src_id)
+    if not ok or [_sort_key_row(r) for r in got[1]] != [_sort_key_row(r) for r in rows]:
+        return _sort_failed(label, sort_by, copy_name, copy_id, (
+            f"Error: '{label}' changed while it was being sorted, so it was left as it "
+            f"is.{keep} Run the sort again."
+        ))
     ok, left = asc.clear_playlist(src_id)
     if not ok or left:
         now = asc.playlist_track_count(src_id)
@@ -5296,6 +5329,12 @@ def _api_add_in_order(pid: str, rows: list[dict]) -> tuple[bool, str]:
     for i in range(0, len(rows), _API_ADD_BATCH):
         batch = [(r["relationship_id"], "library-songs") for r in rows[i : i + _API_ADD_BATCH]]
         ok, msg = amp_api.add_tracks(pid, batch)
+        # A just-created playlist can take a moment to accept adds; retry the first.
+        for wait in (2, 4, 8) if i == 0 else ():
+            if ok:
+                break
+            time.sleep(wait)
+            ok, msg = amp_api.add_tracks(pid, batch)
         if not ok:
             return False, msg
     return True, ""
@@ -5374,6 +5413,12 @@ def _playlist_sort_api(
         f" The backup '{copy_name}' ({copy_id}) has all {len(rows)} songs in sorted order "
         "and was kept."
     )
+    now = amp_api.get_tracks(pid)
+    if now is None or [t["relationship_id"] for t in now] != [r["relationship_id"] for r in rows]:
+        return _sort_failed(label, sort_by, copy_name, copy_id, (
+            f"Error: '{label}' changed while it was being sorted, so it was left as it "
+            f"is.{keep} Run the sort again."
+        ))
     # Apple removes every copy of a song at once, so remove each id once.
     for rid in dict.fromkeys(r["relationship_id"] for r in rows):
         ok, err = amp_api.remove_track(pid, rid)
@@ -5399,7 +5444,9 @@ def _playlist_sort_api(
     return f"Sorted '{label}' in place by {sort_by} ({len(rows)} songs). {_SORT_HOW}{leftover}"
 
 
-def _playlist_sorted_view(playlist: str, sort_by: str, limit: int, offset: int) -> str:
+def _playlist_sorted_view(
+    playlist: str, sort_by: str, limit: int, offset: int, filter: str = ""
+) -> str:
     """List a playlist's songs in sorted order. Read-only: nothing is written."""
     if not playlist:
         return "Error: playlist is required"
@@ -5437,8 +5484,13 @@ def _playlist_sorted_view(playlist: str, sort_by: str, limit: int, offset: int) 
         rows = amp_api.get_tracks(pid)
         if rows is None:
             return _unreadable_playlist_msg(label)
+    if filter:
+        rows = [
+            r for r in rows
+            if _loose_contains(filter, r.get("name", "")) or _loose_contains(filter, r.get("artist", ""))
+        ]
     if not rows:
-        return f"'{label}' is empty."
+        return f"'{label}' has no songs matching {filter!r}." if filter else f"'{label}' is empty."
     idx = playlist_sort.order(rows, sort_by)
     limit = limit if limit and limit > 0 else len(rows)
     return (
@@ -5753,7 +5805,7 @@ def playlist(
         return _playlist_list(format, export, full, filter, limit, offset)
     elif action == "tracks":
         if sort_by:
-            return _playlist_sorted_view(playlist or name, sort_by, limit, offset)
+            return _playlist_sorted_view(playlist or name, sort_by, limit, offset, filter)
         return _playlist_tracks(
             playlist, filter, limit, offset, format, export, full, fetch_explicit
         )
