@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.24.0] - 2026-12-09
+
+Nested folders work, adds by ID work with just the web sign-in, and names in every script match properly. Thanks to [@brzzdev](https://github.com/brzzdev) for [#89](https://github.com/epheterson/applemusic-mcp/pull/89) and [#90](https://github.com/epheterson/applemusic-mcp/pull/90), and to [@zongwei-tang](https://github.com/zongwei-tang), whose fork three of these fixes come from.
+
+### Added
+
+| What | How |
+|---|---|
+| Folders by ID (macOS) | `folder` takes a folder's persistent ID, like playlists do |
+| Full folder tree | `playlist(action="tree")` shows every level |
+| "Title artist" library search | `Idol YOASOBI` finds the song |
+| Playlist links from your library | A link to a playlist you already have plays it from your library |
+| Sort a playlist | `playlist(action="sort", sort_by="artist")` makes a sorted copy; `tracks` with `sort_by` shows it sorted without writing; `in_place=True` reorders the original after a backup ([how and why](https://github.com/epheterson/applemusic-mcp#good-to-know)) |
+
+### Fixed
+
+- **Nested folder paths** (`A/B/C`) resolve on macOS and no longer leave empty folders at the top level ([#87](https://github.com/epheterson/applemusic-mcp/issues/87)).
+- **Adding by track ID or album** works with only `applemusic-mcp login` ([#88](https://github.com/epheterson/applemusic-mcp/issues/88)).
+- **Chinese, Japanese, Korean and Cyrillic names** no longer all match each other.
+- **Removing one copy of a repeated song** over the web API keeps the other copies.
+- **Moving a playlist out of a folder** no longer deletes it when Music.app refuses a song partway through.
+- **Two playlists with the same name** are refused with their IDs on every path, not guessed.
+- **Moving a folder into a folder** is refused instead of reporting a move that didn't happen.
+- **Copying a playlist** no longer skips up to 500 tracks after a song Music.app refuses.
+
 ## [0.23.0] - 2026-12-06
 
 Apple Music Replay for every year, playlists you can pick by ID, and a `status` that shows the macOS permissions. Replay started with [@besthunterhj](https://github.com/besthunterhj) ([#84](https://github.com/epheterson/applemusic-mcp/pull/84)).
