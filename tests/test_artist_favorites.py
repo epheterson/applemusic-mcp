@@ -153,7 +153,7 @@ class TestFindCatalogArtists:
     def test_id_is_looked_up_directly(self, monkeypatch):
         calls = self.http(monkeypatch, by_id={"657515": {"name": "Radiohead", "genreNames": ["Alt"]}})
         assert server._find_catalog_artists("657515") == [("657515", "Radiohead", "Alt")]
-        assert len(calls) == 1  # no search needed
+        assert len(calls) == 2  # the ID, and the name search that rules out a same-named band
 
     def test_digit_name_falls_through_to_search(self, monkeypatch):
         self.http(monkeypatch, found=[("1", "311", "Rock"), ("2", "3111", "Pop")])
@@ -166,3 +166,84 @@ class TestFindCatalogArtists:
     def test_no_exact_match_is_empty(self, monkeypatch):
         self.http(monkeypatch, found=[("3", "Airiel", "Rock")])
         assert server._find_catalog_artists("Air") == []
+
+
+# --- PR #93 review findings ---
+
+
+def test_digit_name_that_is_also_an_id_is_ambiguous(monkeypatch):
+    """The band 311 and some artist whose catalog ID is 311: refuse, don't guess."""
+    TestFindCatalogArtists.http(
+        monkeypatch,
+        by_id={"311": {"name": "Somebody Else", "genreNames": ["Pop"]}},
+        found=[("999", "311", "Rock")],
+    )
+    got = server._find_catalog_artists("311")
+    assert sorted(m[0] for m in got) == ["311", "999"]
+
+
+def test_id_lookup_failure_other_than_not_found_is_reported(monkeypatch):
+    import requests
+
+    class R:
+        status_code = 500
+        def json(self):
+            return {}
+        def raise_for_status(self):
+            raise requests.exceptions.HTTPError("500 Server Error")
+
+    monkeypatch.setattr(server.requests, "get", lambda *a, **k: R())
+    monkeypatch.setattr(server, "get_headers", lambda: {})
+    with pytest.raises(requests.exceptions.HTTPError):
+        server._find_catalog_artists("657515")
+
+
+def test_search_looks_at_the_most_results_apple_allows(monkeypatch):
+    seen = {}
+
+    class R:
+        status_code = 200
+        def json(self):
+            return {"results": {"artists": {"data": []}}}
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr(server.requests, "get", lambda url, **k: seen.update(k.get("params", {})) or R())
+    monkeypatch.setattr(server, "get_headers", lambda: {})
+    server._find_catalog_artists("Air")
+    assert seen["limit"] == 25
+
+
+def test_artist_details_ask_for_favorite_status_without_an_extra_request(monkeypatch):
+    calls = []
+
+    class R:
+        status_code = 200
+        def json(self):
+            return {"data": [{"id": "1", "attributes": {"name": "Air", "genreNames": ["E"], "inFavorites": False}}]}
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr(server.requests, "get", lambda url, **k: calls.append((url, k.get("params"))) or R())
+    monkeypatch.setattr(server, "get_headers", lambda: {})
+    out = server._catalog_artist_details("1")
+    assert "Favorite: No" in out
+    assert calls[0][1] == {"extend": "inFavorites"} and len(calls) == 2  # artist + albums
+
+
+def test_unreadable_favorite_state_logs_the_status(monkeypatch):
+    seen = []
+    class R:
+        status_code = 429
+        text = "slow down"
+    monkeypatch.setattr(server.amp_api.requests, "get", lambda *a, **k: R())
+    monkeypatch.setattr(server.amp_api, "_headers", lambda: {})
+    monkeypatch.setattr(server.amp_api, "_err", lambda r, a: seen.append((r.status_code, a)) or "x")
+    assert server.amp_api.artist_in_favorites("1") is None and seen == [(429, "artist_in_favorites")]
+
+
+def test_a_bad_header_never_echoes_the_token():
+    import requests
+    e = requests.exceptions.InvalidHeader("Invalid return character or leading space in header: Music-User-Token SECRET")
+    out = server._api_error(e)
+    assert "SECRET" not in out and "token" in out.lower()

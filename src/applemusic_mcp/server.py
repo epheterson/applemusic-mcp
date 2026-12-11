@@ -1436,6 +1436,9 @@ def _api_error(e: Exception) -> str:
     and implies an immediate retry will work — it won't, and it makes things
     worse. Swap it for the real explanation, and note the 429 so the reads that
     swallow errors into empty lists can be attributed correctly (#42)."""
+    if isinstance(e, requests.exceptions.InvalidHeader):
+        # The message would quote the offending header, which can be the token.
+        return "API Error: a saved sign-in token is malformed. Re-run `applemusic-mcp login`."
     resp = getattr(e, "response", None)
     code = getattr(resp, "status_code", None)
     if code is not None:
@@ -8496,27 +8499,33 @@ def _find_catalog_artists(artist: str) -> list[tuple[str, str, str]]:
     """Catalog artists an ID or exact name refers to, as (id, name, genre)."""
     headers = get_headers()
     store = get_storefront()
-    if artist.isdigit():  # an ID; but a band can be named 311, so fall through
+    by_id: list[tuple[str, str, str]] = []
+    if artist.isdigit():  # an ID, or a band named 311: look up both, refuse if both exist
         r = requests.get(
             f"{BASE_URL}/catalog/{store}/artists/{artist}", headers=headers, timeout=REQUEST_TIMEOUT
         )
-        data = r.json().get("data", []) if r.status_code == 200 else []
-        if data:
-            a = data[0].get("attributes", {})
-            return [(artist, a.get("name", artist), (a.get("genreNames") or [""])[0])]
+        if r.status_code != 404:
+            r.raise_for_status()
+            data = r.json().get("data", [])
+            if data:
+                a = data[0].get("attributes", {})
+                by_id = [(artist, a.get("name", artist), (a.get("genreNames") or [""])[0])]
+    # 25 is the most results Apple's search returns, to catch a same-name artist.
     r = requests.get(
         f"{BASE_URL}/catalog/{store}/search",
         headers=headers,
-        params={"term": artist, "types": "artists", "limit": 5},
+        params={"term": artist, "types": "artists", "limit": 25},
         timeout=REQUEST_TIMEOUT,
     )
     r.raise_for_status()
     found = r.json().get("results", {}).get("artists", {}).get("data", [])
-    return [
+    by_name = [
         (a["id"], a["attributes"]["name"], (a["attributes"].get("genreNames") or [""])[0])
         for a in found
         if a.get("attributes", {}).get("name", "").casefold() == artist.casefold()
     ]
+    seen = {m[0] for m in by_id}
+    return by_id + [m for m in by_name if m[0] not in seen]
 
 
 def _rate_artist(action: str, artist: str) -> str:

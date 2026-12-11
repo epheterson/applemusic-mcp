@@ -603,6 +603,7 @@ def artist_in_favorites(artist_id: str, storefront: str = "us") -> Optional[bool
             timeout=TIMEOUT,
         )
         if r.status_code != 200:
+            _err(r, "artist_in_favorites")  # logs the status and notes a 429
             return None
         data = r.json().get("data", [])
         return data[0].get("attributes", {}).get("inFavorites") if data else None
