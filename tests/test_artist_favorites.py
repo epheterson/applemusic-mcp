@@ -54,10 +54,6 @@ def test_love_by_catalog_id(apple):
     assert "Radiohead" in rate("love", "657515") and apple.fav == {"657515"}
 
 
-def test_all_digit_name_still_resolves(apple):
-    assert "311" in rate("love", "311") and apple.fav == {"311"}
-
-
 def test_clear_removes_the_favorite(apple):
     apple.fav.add("657515")
     out = rate("clear", "Radiohead")
@@ -93,12 +89,6 @@ def test_needs_the_sign_in(apple, monkeypatch):
     assert out.startswith("Error") and "applemusic-mcp login" in out and apple.writes == []
 
 
-def test_write_that_does_not_show_up_is_reported(apple, monkeypatch):
-    monkeypatch.setattr(server.amp_api, "favorite_artist", lambda a, on=True: (True, "ok"))
-    out = rate("love", "Radiohead")
-    assert "doesn't show" in out
-
-
 def test_api_failure_is_an_error(apple, monkeypatch):
     monkeypatch.setattr(server.amp_api, "favorite_artist", lambda a, on=True: (False, "HTTP 401"))
     assert rate("love", "Radiohead").startswith("Error")
@@ -130,3 +120,49 @@ def test_artist_details_show_favorite_status_when_present(monkeypatch):
     monkeypatch.setattr(server.requests, "get", lambda *a, **k: R())
     monkeypatch.setattr(server, "get_headers", lambda: {})
     assert "Favorite: Yes" in server._catalog_artist_details("1")
+
+
+class TestFindCatalogArtists:
+    """The real ID/name matching, with only the HTTP layer faked."""
+
+    @staticmethod
+    def http(monkeypatch, by_id=None, found=()):
+        class R:
+            def __init__(self, code, body):
+                self.status_code, self._b = code, body
+            def json(self):
+                return self._b
+            def raise_for_status(self):
+                pass
+        calls = []
+
+        def get(url, **kw):
+            calls.append(url)
+            if "/artists/" in url:
+                aid = url.rsplit("/", 1)[1]
+                if by_id and aid in by_id:
+                    return R(200, {"data": [{"id": aid, "attributes": by_id[aid]}]})
+                return R(404, {})
+            return R(200, {"results": {"artists": {"data": [
+                {"id": i, "attributes": {"name": n, "genreNames": [g]}} for i, n, g in found]}}})
+
+        monkeypatch.setattr(server.requests, "get", get)
+        monkeypatch.setattr(server, "get_headers", lambda: {})
+        return calls
+
+    def test_id_is_looked_up_directly(self, monkeypatch):
+        calls = self.http(monkeypatch, by_id={"657515": {"name": "Radiohead", "genreNames": ["Alt"]}})
+        assert server._find_catalog_artists("657515") == [("657515", "Radiohead", "Alt")]
+        assert len(calls) == 1  # no search needed
+
+    def test_digit_name_falls_through_to_search(self, monkeypatch):
+        self.http(monkeypatch, found=[("1", "311", "Rock"), ("2", "3111", "Pop")])
+        assert server._find_catalog_artists("311") == [("1", "311", "Rock")]
+
+    def test_only_exact_names_count_and_case_is_ignored(self, monkeypatch):
+        self.http(monkeypatch, found=[("1", "Air", "Electronic"), ("2", "AIR", "Devotional"), ("3", "Airiel", "Rock")])
+        assert [m[0] for m in server._find_catalog_artists("air")] == ["1", "2"]
+
+    def test_no_exact_match_is_empty(self, monkeypatch):
+        self.http(monkeypatch, found=[("3", "Airiel", "Rock")])
+        assert server._find_catalog_artists("Air") == []

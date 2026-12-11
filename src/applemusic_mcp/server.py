@@ -8548,8 +8548,6 @@ def _rate_artist(action: str, artist: str) -> str:
         audit_log.log_action(
             "rating", {"track": f"artist:{name} ({aid})", "type": action, "method": "api"}
         )
-        if amp_api.artist_in_favorites(aid, get_storefront()) is not want:
-            return f"{name}: Apple accepted it, but it doesn't show as {'a favorite' if want else 'cleared'} yet."
         return f"{'Favorited' if want else 'Removed from favorites'}: {name}"
     except requests.exceptions.RequestException as e:
         return _api_error(e)
