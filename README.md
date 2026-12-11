@@ -43,8 +43,7 @@ What each engine can do, and the level that turns it on. `✓` supported, `✗` 
 |Apple Music Replay (every year, all-time)|Top songs, from Replay playlists you added|✓ (+ play counts, albums, artists)|—|
 |**Add catalog → library**|✓|✓|✓ (in-page POST)|
 |Remove from library|✓|✓|—|
-|Love / dislike (songs)|✓|✓|—|
-|Favorite an artist|✗|✓ (web token)|—|
+|Love / dislike songs · favorite artists|Songs only|✓ (artists need the web sign-in)|—|
 |**1–5 star ratings**|✓|✗|✗|
 |Favorites list|✓|✗|✗|
 |**Playlist** create / add / remove / rename|✓|✓|—|
