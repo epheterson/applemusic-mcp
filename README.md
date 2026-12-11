@@ -44,7 +44,7 @@ What each engine can do, and the level that turns it on. `✓` supported, `✗` 
 |**Add catalog → library**|✓|✓|✓ (in-page POST)|
 |Remove from library|✓|✓|—|
 |Love / dislike songs|✓|✓|—|
-|Favorite an artist|✗|✓ (web sign-in)|—|
+|Favorite an artist|✗|✓ web|—|
 |**1–5 star ratings**|✓|✗|✗|
 |Favorites list|✓|✗|✗|
 |**Playlist** create / add / remove / rename|✓|✓|—|
