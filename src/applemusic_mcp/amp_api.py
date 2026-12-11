@@ -593,6 +593,39 @@ def rate(catalog_id: str, value: int, content_type: str = "songs") -> tuple[bool
         return False, str(e)
 
 
+def artist_in_favorites(artist_id: str, storefront: str = "us") -> Optional[bool]:
+    """Whether the catalog artist is one of the user's Favorites, or None if unknown."""
+    try:
+        r = requests.get(
+            f"{AMP}/catalog/{storefront}/artists/{artist_id}",
+            headers=_headers(),
+            params={"extend": "inFavorites"},
+            timeout=TIMEOUT,
+        )
+        if r.status_code != 200:
+            return None
+        data = r.json().get("data", [])
+        return data[0].get("attributes", {}).get("inFavorites") if data else None
+    except Exception:
+        return None
+
+
+def favorite_artist(artist_id: str, on: bool = True) -> tuple[bool, str]:
+    """Favorite (on=True) or un-favorite a catalog artist: the red star in Music."""
+    try:
+        send = requests.post if on else requests.delete
+        r = send(
+            f"{AMP}/me/favorites",
+            headers=_headers(),
+            params={"ids[artists]": artist_id},
+            timeout=TIMEOUT,
+        )
+        label = "Favorited" if on else "Removed from favorites"
+        return (r.status_code in _OK), (label if r.status_code in _OK else _err(r, "favorite_artist"))
+    except Exception as e:
+        return False, str(e)
+
+
 def catalog_content_ratings(catalog_ids: list[str], storefront: str = "us") -> dict[str, str]:
     """Look up content ratings for many catalog songs at once.
 

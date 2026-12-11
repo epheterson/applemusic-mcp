@@ -5997,7 +5997,7 @@ def library(
     year: str = "",
     replay_action: str = "",
 ) -> str:
-    """Your library. Actions: search, add, recently_played, recently_added, replay, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). Signed in, it reads Apple directly and each year includes its Replay playlist's id; without the sign-in or at the music level it reads the "Replay YYYY" and "Replay All Time" playlists the user added to Music.app (top songs only, no play counts). replay_action='add' instead adds the Replay playlists to the library (year='' every one, or one year/'all-time'), skipping ones already there; it needs the sign-in. The Replay playlists then work like any playlist in the playlist tool. action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (developer token — generated or harvested — plus a media-user-token from `signin`); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app)."""
+    """Your library. Actions: search, add, recently_played, recently_added, replay, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). Signed in, it reads Apple directly and each year includes its Replay playlist's id; without the sign-in or at the music level it reads the "Replay YYYY" and "Replay All Time" playlists the user added to Music.app (top songs only, no play counts). replay_action='add' instead adds the Replay playlists to the library (year='' every one, or one year/'all-time'), skipping ones already there; it needs the sign-in. The Replay playlists then work like any playlist in the playlist tool. action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (developer token — generated or harvested — plus a media-user-token from `signin`); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app). With track empty and artist set, action='rate' acts on the ARTIST (Favorite, the red star in Music's All Artists): rate_action 'love' favorites, 'clear' removes, 'get' says which; artist is a name or catalog artist ID; needs the sign-in (`applemusic-mcp login`)."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "search":
@@ -6029,7 +6029,7 @@ def library(
         return _library_favorites(limit, offset, format, export, full, fetch_explicit, clean_only)
     elif action == "rate":
         if not rate_action:
-            return "Error: rate_action required (love, dislike, get, set)"
+            return "Error: rate_action required (love, dislike, clear, get, set)"
         return _library_rate(rate_action, track, artist, stars)
     elif action == "remove":
         rail = _write_rail("remove")
@@ -8492,17 +8492,87 @@ _STAR_NATIVE_ONLY = (
 )
 
 
+def _find_catalog_artists(artist: str) -> list[tuple[str, str, str]]:
+    """Catalog artists an ID or exact name refers to, as (id, name, genre)."""
+    headers = get_headers()
+    store = get_storefront()
+    if artist.isdigit():  # an ID; but a band can be named 311, so fall through
+        r = requests.get(
+            f"{BASE_URL}/catalog/{store}/artists/{artist}", headers=headers, timeout=REQUEST_TIMEOUT
+        )
+        data = r.json().get("data", []) if r.status_code == 200 else []
+        if data:
+            a = data[0].get("attributes", {})
+            return [(artist, a.get("name", artist), (a.get("genreNames") or [""])[0])]
+    r = requests.get(
+        f"{BASE_URL}/catalog/{store}/search",
+        headers=headers,
+        params={"term": artist, "types": "artists", "limit": 5},
+        timeout=REQUEST_TIMEOUT,
+    )
+    r.raise_for_status()
+    found = r.json().get("results", {}).get("artists", {}).get("data", [])
+    return [
+        (a["id"], a["attributes"]["name"], (a["attributes"].get("genreNames") or [""])[0])
+        for a in found
+        if a.get("attributes", {}).get("name", "").casefold() == artist.casefold()
+    ]
+
+
+def _rate_artist(action: str, artist: str) -> str:
+    """Favorite an artist (the red star in Music's All Artists): love, clear, get."""
+    if action not in ("love", "clear", "get"):
+        return "Error: artists can only be loved (favorited) or cleared; get shows which"
+    if not _can_use_library_api():
+        return (
+            "Error: favoriting artists needs the Apple Music sign-in "
+            "(`applemusic-mcp login`); Music.app has no way to favorite an artist."
+        )
+    try:
+        matches = _find_catalog_artists(artist.strip())
+        if not matches:
+            return f"Error: No artist named '{artist}' found. Try the catalog artist ID."
+        if len(matches) > 1:
+            options = ", ".join(f"{n} ({g}) [ID {i}]" for i, n, g in matches)
+            return f"Error: '{artist}' matches several artists: {options}. Pass the artist ID."
+        aid, name, _ = matches[0]
+        if action == "get":
+            state = amp_api.artist_in_favorites(aid, get_storefront())
+            if state is None:
+                return f"Error: couldn't read whether {name} is a favorite"
+            return f"{name}: {'Favorite' if state else 'not a favorite'}"
+        want = action == "love"
+        ok, msg = amp_api.favorite_artist(aid, want)
+        if not ok:
+            return f"Error: {msg}"
+        audit_log.log_action(
+            "rating", {"track": f"artist:{name} ({aid})", "type": action, "method": "api"}
+        )
+        if amp_api.artist_in_favorites(aid, get_storefront()) is not want:
+            return f"{name}: Apple accepted it, but it doesn't show as {'a favorite' if want else 'cleared'} yet."
+        return f"{'Favorited' if want else 'Removed from favorites'}: {name}"
+    except requests.exceptions.RequestException as e:
+        return _api_error(e)
+
+
 def _library_rate(
     action: str,
     track: str = "",
     artist: str = "",
     stars: int = 0,
 ) -> str:
-    """Rate tracks. Actions: love, dislike, get, set. get/set require macOS."""
+    """Rate tracks. Actions: love, dislike, get, set. get/set require macOS.
+    With no track and an artist, acts on the artist instead (see _rate_artist)."""
     action = action.lower().strip()
+
+    if not track and artist:
+        return _rate_artist(action, artist)
 
     if not track:
         return "Error: Provide track parameter"
+
+    if action == "clear":
+        return "Error: clear is for artists (give artist, no track). Songs: love, dislike, get, set"
 
     if action not in ("love", "dislike", "get", "set"):
         return f"Invalid action: {action}. Use: love, dislike, get, set"
@@ -8696,6 +8766,7 @@ def _catalog_artist_details(artist: str) -> str:
             response = requests.get(
                 f"{BASE_URL}/catalog/{get_storefront()}/artists/{artist_id}",
                 headers=headers,
+                params={"extend": "inFavorites"},
                 timeout=REQUEST_TIMEOUT,
             )
             if response.status_code != 200:
@@ -8710,7 +8781,7 @@ def _catalog_artist_details(artist: str) -> str:
             search_response = requests.get(
                 f"{BASE_URL}/catalog/{get_storefront()}/search",
                 headers=headers,
-                params={"term": artist, "types": "artists", "limit": 1},
+                params={"term": artist, "types": "artists", "limit": 1, "extend": "inFavorites"},
                 timeout=REQUEST_TIMEOUT,
             )
             search_response.raise_for_status()
@@ -8729,6 +8800,8 @@ def _catalog_artist_details(artist: str) -> str:
             f"Artist ID: {artist_id}",
             f"Genres: {', '.join(attrs.get('genreNames', ['Unknown']))}",
         ]
+        if "inFavorites" in attrs:  # only present with the sign-in
+            output.append(f"Favorite: {'Yes' if attrs['inFavorites'] else 'No'}")
 
         # Get artist's albums
         albums_response = requests.get(
