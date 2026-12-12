@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.24.1] - 2026-12-10
+
+You can favorite an artist, the red star in Music's All Artists. Thanks to [@patrickduganbrain](https://github.com/patrickduganbrain) for [#92](https://github.com/epheterson/applemusic-mcp/issues/92).
+
+### Added
+
+| What | How |
+|---|---|
+| Favorite an artist | `library(action="rate", rate_action="love", artist="Radiohead")`; `clear` removes it, `get` says which. Needs `applemusic-mcp login` |
+| Favorite status in artist details | Shows `Favorite: Yes/No` when signed in |
+
 ## [0.24.0] - 2026-12-09
 
 Nested folders work, adds by ID work with just the web sign-in, and names in every script match properly. Thanks to [@brzzdev](https://github.com/brzzdev) for [#89](https://github.com/epheterson/applemusic-mcp/pull/89) and [#90](https://github.com/epheterson/applemusic-mcp/pull/90), and to [@zongwei-tang](https://github.com/zongwei-tang), whose fork three of these fixes come from.

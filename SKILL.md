@@ -1,6 +1,6 @@
 ---
 name: apple-music
-version: 0.24.0
+version: 0.24.1
 description: Apple Music integration — AppleScript (local Music.app) and the Apple Music API / web player (cross-platform library, playlists, playback, and queue)
 ---
 
@@ -489,6 +489,7 @@ When a user asks for something, the right MCP tool depends on whether they're se
 | Find a playlist by name | `playlist(action='list', filter='alice')` | Loose name match, returns matching playlists with IDs. Do **not** use `action='search'` for this — that searches the *tracks inside* a given playlist and needs a `playlist` param. |
 | List the user's tracks in a genre | `library(action='search', query='Rock', types='genre')` | Filters on the track's genre field — **macOS-only**. Do NOT route a genre name through plain full-text search: it never looks at the genre field, so "Rock" would false-match a song titled *"Rock Your Body."* Zero matches returns "No tracks found"; off macOS it reports genre filtering isn't available via the API. |
 | Find a song in Apple Music's full catalog | `catalog(action='search', query='...')` | Tries API first, falls back to Music.app UI search on tokenless macOS. |
+| Favorite an artist (the red star in All Artists) | `library(action='rate', rate_action='love', artist='Radiohead')` | No `track`. `rate_action='clear'` removes it, `'get'` says which. Artist is a name or catalog artist ID; several artists with the same name refuse and list their IDs. Needs the sign-in (`applemusic-mcp login`): Music.app can't do this. Artists can't be disliked or star-rated. |
 | Add a catalog song to the user's library | `library(action='add', track='...')` | API only — needs a developer token (generated or harvested) + a media-user-token (`signin`). The UI-automation fallback was removed in 0.15.0 (see note above). |
 | Add a song (in library OR catalog) to a playlist | `playlist(action='add', track='...', auto_add=True)` | `auto_add=True` is required to reach the catalog when the song isn't already in the library. Default is False to avoid unwanted library writes — set it to True for "fill this playlist" workflows. |
 | Browse charts / recommendations | `discover` | API only. No UI fallback for this one. |
