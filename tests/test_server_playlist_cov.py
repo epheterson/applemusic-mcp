@@ -3335,7 +3335,8 @@ class TestPlaylistAddApiMode:
             json={"data": [{"attributes": {"name": "Song A", "artistName": "Artist A"}}]},
             status=200,
         )
-        # Library search now RETURNS the freshly-added song -> found_id branch.
+        # Not in the library before the add, then the search returns the new song.
+        _library_search_finds_nothing()
         responses_lib.add(
             responses_lib.GET,
             "https://api.music.apple.com/v1/me/library/search",
@@ -3345,7 +3346,11 @@ class TestPlaylistAddApiMode:
                         "data": [
                             {
                                 "id": "i.libA",
-                                "attributes": {"name": "Song A", "artistName": "Artist A"},
+                                "attributes": {
+                                    "name": "Song A",
+                                    "artistName": "Artist A",
+                                    "playParams": {"catalogId": "1234567890"},
+                                },
                             }
                         ]
                     }
@@ -4828,7 +4833,7 @@ class TestPlaylistAddApiModeBranches:
                 status=200,
             )
         result = server._playlist_add("p.dest", "Song A", auto_add=True)
-        assert isinstance(result, str)
+        assert "No valid library IDs" in result
 
     @responses_lib.activate
     def test_api_mode_duplicate_check_skips(

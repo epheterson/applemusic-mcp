@@ -3135,7 +3135,7 @@ class TestCatalogMatchTracks:
             server, "_find_matching_catalog_song", lambda n, a: (songs[n], None, None)
         )
         result = server.catalog(action="match", tracks="Yesterday, Help")
-        assert "playlist(action='add', playlist='<name>', track='111,222')" in result
+        assert "playlist(action='add', playlist='<name>', track='111,222', auto_add=True)" in result
 
     def test_caps_at_25_and_points_at_isrc(self, monkeypatch):
         """Uncapped, this action is a fresh way to recreate the #42 rate limit —

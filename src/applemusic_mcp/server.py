@@ -1736,7 +1736,7 @@ def _playlist_add_api(
             errors.append(r.error)
         elif r.input_type == InputType.CATALOG_ID:
             if _dup(cid=r.value):
-                skipped.append(f"track {r.value}")
+                skipped.append(f"track {r.value} (already in the playlist)")
                 continue
             if not auto_add:
                 song, problem = _look_up_catalog_song(r.value)
@@ -1744,7 +1744,7 @@ def _playlist_add_api(
                     errors.append(problem)
                     continue
                 if not song.library_id:
-                    skipped.append(_not_in_library(song, r.value))
+                    skipped.append(_not_in_library(song))
                     continue
             items.append(r.value)
             added_names.append(f"track {r.value}")
@@ -1791,7 +1791,7 @@ def _playlist_add_api(
                         break
                     errors.append(f"{r.value}: not found in catalog")
             elif _dup(cid=hit.get("id"), nm=hit.get("name")):
-                skipped.append(f"{hit.get('name')} - {hit.get('artist')}")
+                skipped.append(f"{hit.get('name')} - {hit.get('artist')} (already in the playlist)")
             else:
                 cid = hit.get("id")
                 items.append(cid if cid else (hit.get("library_id"), "library-songs"))
@@ -1863,14 +1863,20 @@ def _playlist_add_api(
                 continue
             if str(it) not in after:
                 dropped.append(nm)
-    landed = [n for n in added_names if n not in dropped]
+    landed = [
+        f"{n} (in your library and the playlist, via the Apple Music web API)"
+        for n in added_names
+        if n not in dropped
+    ]
+    if landed:
+        audit_log.log_action(
+            "add_to_playlist", {"playlist": playlist, "tracks": landed, "method": "api"}
+        )
 
     # Surface the playlist fuzzy match (parity with the native path) so the user
     # knows if "Rock" landed in "Rock & Roll Classics".
     dest = f"'{fuzzy.matched_name}'" if fuzzy and fuzzy.matched_name else f"'{playlist}'"
-    out = f"Added {len(landed)} track(s) to {dest}:\n" + "\n".join(
-        f"  + {n} (in your library and the playlist, via the Apple Music web API)" for n in landed
-    )
+    out = f"Added {len(landed)} track(s) to {dest}:\n" + "\n".join(f"  + {n}" for n in landed)
     if dropped:
         out += (
             f"\n\n⚠️ {len(dropped)} track(s) were NOT added — Apple accepted the request "
@@ -1883,7 +1889,7 @@ def _playlist_add_api(
     if fuzzy:
         out += f"\n{_format_fuzzy_match(fuzzy)}"
     if skipped:
-        out += "\n" + "\n".join(f"  ~ skipped (already in playlist): {s}" for s in skipped)
+        out += "\n" + "\n".join(f"  ~ skipped: {s}" for s in skipped)
     if errors:
         out += "\n" + "\n".join(f"  - {e}" for e in errors)
     return out
@@ -2879,6 +2885,7 @@ def _add_songs_to_library(catalog_ids: list[str]) -> tuple[bool, str]:
 
 @dataclass
 class _CatalogSong:
+    catalog_id: str
     name: str
     artist: str
     library_id: str  # empty when this edition isn't in the library
@@ -2888,17 +2895,35 @@ class _CatalogSong:
         return f"{self.name} - {self.artist}" if self.artist else self.name
 
 
-def _look_up_catalog_song(catalog_id: str) -> tuple[Optional[_CatalogSong], str]:
-    """Look up a catalog song and whether this exact edition is in the library.
-
-    Returns (song, "") or (None, reason).
-    """
+def _find_library_id(catalog_id: str, name: str) -> tuple[str, str]:
+    """Search the library for this exact edition. Returns (library ID or "", error)."""
     page_size = 25
+    offset = 0
+    while True:
+        response = requests.get(
+            f"{BASE_URL}/me/library/search",
+            headers=get_headers(),
+            params={"term": name, "types": "library-songs", "limit": page_size, "offset": offset},
+            timeout=REQUEST_TIMEOUT,
+        )
+        if response.status_code != 200:
+            return "", f"Could not check your library for {name} (status {response.status_code})"
+        page = response.json().get("results", {}).get("library-songs", {})
+        for row in page.get("data", []):
+            play_params = row.get("attributes", {}).get("playParams", {})
+            if str(play_params.get("catalogId", "")) == catalog_id:
+                return row.get("id", ""), ""
+        if not page.get("next"):
+            return "", ""
+        offset += page_size
+
+
+def _look_up_catalog_song(catalog_id: str) -> tuple[Optional[_CatalogSong], str]:
+    """Look up a catalog song and its copy in the library. Returns (song, "") or (None, reason)."""
     try:
-        headers = get_headers()
         response = requests.get(
             f"{BASE_URL}/catalog/{get_storefront()}/songs/{catalog_id}",
-            headers=headers,
+            headers=get_headers(),
             timeout=REQUEST_TIMEOUT,
         )
         if response.status_code != 200:
@@ -2908,48 +2933,23 @@ def _look_up_catalog_song(catalog_id: str) -> tuple[Optional[_CatalogSong], str]
         name = attrs.get("name", "")
         if not name:
             return None, f"No name found for {catalog_id}"
-        song = _CatalogSong(name=name, artist=attrs.get("artistName", ""), library_id="")
-
-        offset = 0
-        while True:
-            response = requests.get(
-                f"{BASE_URL}/me/library/search",
-                headers=headers,
-                params={
-                    "term": name,
-                    "types": "library-songs",
-                    "limit": page_size,
-                    "offset": offset,
-                },
-                timeout=REQUEST_TIMEOUT,
-            )
-            if response.status_code != 200:
-                return None, (
-                    f"Could not check your library for {song.label} "
-                    f"(status {response.status_code})"
-                )
-            page = response.json().get("results", {}).get("library-songs", {})
-            for row in page.get("data", []):
-                play_params = row.get("attributes", {}).get("playParams", {})
-                if str(play_params.get("catalogId", "")) == catalog_id:
-                    song.library_id = row.get("id", "")
-                    return song, ""
-            if not page.get("next"):
-                return song, ""
-            offset += page_size
+        library_id, problem = _find_library_id(catalog_id, name)
+        if problem:
+            return None, problem
+        return _CatalogSong(catalog_id, name, attrs.get("artistName", ""), library_id), ""
     except Exception as e:
         return None, f"Could not look up {catalog_id}: {e}"
 
 
-def _not_in_library(song: _CatalogSong, catalog_id: str) -> str:
+def _not_in_library(song: _CatalogSong) -> str:
     return (
-        f"{song.label} ({catalog_id}): not in your library. Set auto_add=True to add it from "
-        "the Apple Music catalog, or pass the name to use another version you already have."
+        f"{song.label} ({song.catalog_id}): not in your library. Set auto_add=True to add it "
+        "from the Apple Music catalog, or pass the name to use another version you already have."
     )
 
 
-def _add_catalog_song_to_library(song: _CatalogSong, catalog_id: str) -> tuple[bool, str]:
-    success, msg = _add_to_library_api([catalog_id], "songs")
+def _add_catalog_song_to_library(song: _CatalogSong) -> tuple[bool, str]:
+    success, msg = _add_to_library_api([song.catalog_id], "songs")
     if success:
         audit_log.log_action("add_to_library", {"tracks": [song.label], "method": "api"})
     return success, msg
@@ -4483,7 +4483,7 @@ def _playlist_add_preview(
                     problems.append(problem)
                     continue
                 if not catalog_song.library_id:
-                    would_skip.append(_not_in_library(catalog_song, r.value))
+                    would_skip.append(_not_in_library(catalog_song))
                     continue
             would_add.append({"input": r.value, "id": r.value, "confidence": "id"})
             continue
@@ -4901,11 +4901,15 @@ def _playlist_add(
                     name, artist_name = song.name, song.artist
                 else:
                     # Library ID - look up info
-                    response = requests.get(
-                        f"{BASE_URL}/me/library/songs/{track_id}",
-                        headers=headers,
-                        timeout=REQUEST_TIMEOUT,
-                    )
+                    try:
+                        response = requests.get(
+                            f"{BASE_URL}/me/library/songs/{track_id}",
+                            headers=headers,
+                            timeout=REQUEST_TIMEOUT,
+                        )
+                    except requests.exceptions.RequestException as e:
+                        errors.append(f"Could not get info for {track_id}: {e}")
+                        continue
                     if response.status_code != 200:
                         errors.append(f"Could not get info for {track_id}")
                         continue
@@ -4929,13 +4933,12 @@ def _playlist_add(
                         steps.append(f"Skipped duplicate: {name}")
                         continue
 
-                newly_in_library = False
                 if song and not song.library_id:
                     if not auto_add:
-                        errors.append(_not_in_library(song, track_id))
+                        errors.append(_not_in_library(song))
                         continue
-                    newly_in_library, msg = _add_catalog_song_to_library(song, track_id)
-                    if not newly_in_library:
+                    success, msg = _add_catalog_song_to_library(song)
+                    if not success:
                         errors.append(f"{song.label}: couldn't add to your library: {msg}")
                         continue
                     added_to_library.append(song.label)
@@ -4951,10 +4954,10 @@ def _playlist_add(
                 success, result = asc.add_track_to_playlist(
                     resolved.applescript_name, name, artist_name if artist_name else None
                 )
-                if not success and newly_in_library and "Track not found" in result:
+                if not success and song and "Track not found" in result:
                     errors.append(
-                        f"{name}: hasn't synced to this Mac yet. Re-run this add in a moment "
-                        "to put it in the playlist."
+                        f"{name}: in your library, but it hasn't synced to this Mac yet. "
+                        "Re-run this add in a moment to put it in the playlist."
                     )
                 elif not success:
                     errors.append(_attach_error(name, result))
@@ -5025,9 +5028,7 @@ def _playlist_add(
             return msg + footer
         elif errors:
             msg = "Errors:\n" + "\n".join(f"  - {e}" for e in errors)
-            if auto_add is False or (
-                auto_add is None and not get_user_preferences().get("auto_add")
-            ):
+            if not auto_add:
                 msg += (
                     "\n\n💡 Tip: Enable auto_add to automatically find and add tracks from catalog"
                 )
@@ -5078,41 +5079,31 @@ def _playlist_add(
             if song is None:
                 steps.append(f"  Warning: {problem}")
                 continue
-            track_info[track_id] = f"{song.name} - {song.artist}"
-            if song.library_id:
-                library_ids.append(song.library_id)
-                steps.append(f"Found in library: {song.label}")
-                continue
-            if not auto_add:
-                steps.append(f"Skipped {_not_in_library(song, track_id)}")
-                continue
+            library_id = song.library_id
+            if not library_id:
+                if not auto_add:
+                    steps.append(f"Skipped {_not_in_library(song)}")
+                    continue
+                success, msg = _add_catalog_song_to_library(song)
+                if not success:
+                    steps.append(f"  Warning: couldn't add {song.label} to your library: {msg}")
+                    continue
+                steps.append(f"Added to your library: {song.label}")
 
-            success, msg = _add_catalog_song_to_library(song, track_id)
-            if not success:
-                steps.append(f"  Warning: couldn't add {song.label} to your library: {msg}")
-                continue
-            steps.append(f"Added to your library: {song.label}")
-
-            # Poll library until track appears (up to 1s)
-            found_id = None
-            for attempt in range(10):
-                if attempt > 0:
-                    time.sleep(0.1)
-                for row in _search_library_songs(song.name, limit=25):
-                    attrs = row.get("attributes", {})
-                    if (
-                        attrs.get("name", "").lower() == song.name.lower()
-                        and song.artist.lower() in attrs.get("artistName", "").lower()
-                    ):
-                        found_id = row["id"]
+                # Poll library until track appears (up to 1s)
+                for attempt in range(10):
+                    if attempt > 0:
+                        time.sleep(0.1)
+                    library_id, _ = _find_library_id(song.catalog_id, song.name)
+                    if library_id:
                         break
-                if found_id:
-                    break
-            if found_id:
-                library_ids.append(found_id)
-                steps.append(f"  Found in library: {song.name} (ID: {found_id})")
-            else:
-                steps.append(f"  Warning: could not find '{song.name}' in library after adding")
+                else:
+                    steps.append(f"  Warning: could not find '{song.name}' in library after adding")
+                    continue
+
+            library_ids.append(library_id)
+            track_info[library_id] = song.label
+            steps.append(f"Found in library: {song.label} (ID: {library_id})")
 
         if not library_ids:
             return "Error: No valid library IDs to add\n" + "\n".join(steps)
@@ -7467,7 +7458,9 @@ def _catalog_match_tracks(
         ids = ",".join(m["id"] for m in matched)
         lines.append(
             f"\nReviewed and happy? Add them with:\n"
-            f"  playlist(action='add', playlist='<name>', track='{ids}')"
+            f"  playlist(action='add', playlist='<name>', track='{ids}', auto_add=True)\n"
+            "auto_add=True also adds the ones you don't have to your library; without it they're "
+            "skipped."
         )
     inexact = [m for m in matched if m["confidence"] not in ("exact", "id")]
     if inexact:
@@ -9040,7 +9033,8 @@ def catalog(
       is so a wrong edition gets caught before it's written. One request per track, so
       it's capped at 25 (raise with `max_tracks`, not `limit`).
 
-    Either way the IDs come back ready for `playlist(action="add", track=...)` — or use
+    Either way the IDs come back ready for `playlist(action="add", track=...)` (IDs not in
+    the user's library also need auto_add=True, which adds them to it) — or use
     `playlist(action="add", dry_run=True)` to preview against a specific playlist,
     which also reports what's already in it.
     """

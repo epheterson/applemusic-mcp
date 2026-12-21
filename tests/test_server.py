@@ -8,6 +8,7 @@ from unittest.mock import patch, MagicMock
 import pytest
 import sys
 import re
+import requests
 import responses
 
 from applemusic_mcp import server
@@ -4746,7 +4747,7 @@ class TestCatalogIdAddRespectsAutoAdd:
     def _library_has(self, rig, catalog_id, **page):
         """The library search finds one song of this title, with this catalog ID."""
         song = {
-            "id": "i.owned",
+            "id": f"i.{catalog_id}",
             "attributes": {**self.SONG, "playParams": {"catalogId": catalog_id}},
         }
         rig.http.get(
@@ -4797,12 +4798,34 @@ class TestCatalogIdAddRespectsAutoAdd:
 
     def test_library_add_is_reported_when_the_playlist_add_fails(self, rig):
         self._library_has(rig, "999999999")
+        rig.http.get(
+            f"{server.BASE_URL}/me/library/songs/i.slow", body=requests.exceptions.ReadTimeout()
+        )
 
-        result = server.playlist(action="add", playlist="Test", track="1095574708", auto_add=True)
+        result = server.playlist(
+            action="add", playlist="Test", track="1095574708,i.slow", auto_add=True
+        )
 
         assert len(self._writes(rig)) == 1
         assert "Added to your library:\n  + Gymnopédie No. 1 - Philippe Entremont" in result
         assert "ADD TO LIBRARY: 1 track(s)" in server.config(action="audit-log")
+
+    def test_playlist_id_add_attaches_the_requested_edition(self, rig):
+        for catalog_id in ("999999999", "999999999", "1095574708"):  # synced on the third search
+            self._library_has(rig, catalog_id)
+
+        server.playlist(action="add", playlist="p.test", track="1095574708", auto_add=True)
+
+        attached = [json.loads(c.request.body) for c in rig.http.calls if c.request.body]
+        assert attached == [{"data": [{"id": "i.1095574708", "type": "library-songs"}]}]
+
+    def test_off_macos_add_is_in_the_audit_log(self, rig):
+        rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+
+        server.playlist(action="add", playlist="p.test", track="1095574708", auto_add=True)
+
+        log = server.config(action="audit-log")
+        assert "track 1095574708 (in your library and the playlist" in log
 
 
 class TestPlaylistCopyNoTokenLeakOnAsFailure:
