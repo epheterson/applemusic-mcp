@@ -4772,6 +4772,7 @@ class TestCatalogIdAddRespectsAutoAdd:
     def test_auto_add_off_leaves_the_library_alone(self, add, macos, rig):
         rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", macos)
         self._library_has(rig, "999999999")  # another edition
+        rig.asc.track_exists_in_playlist.return_value = (True, True)
 
         result = server.playlist(action="add", auto_add=False, **add)
 
@@ -4848,6 +4849,23 @@ class TestCatalogIdAddRespectsAutoAdd:
 
         assert lookup.call_count == 1
         assert "Stopped at 2000000001" in result
+        assert "rate-limiting" in result
+
+    @pytest.mark.parametrize("playlist", ["Test", "p.test"])
+    def test_rate_limit_stops_the_library_adds(self, playlist, rig):
+        self._library_has(rig, "999999999")
+        rig.http.get(
+            f"{server.BASE_URL}/catalog/us/songs/2000000002",
+            json={"data": [{"attributes": self.SONG}]},
+        )
+        rig.http.replace("POST", f"{server.BASE_URL}/me/library", status=429)
+
+        result = server.playlist(
+            action="add", playlist=playlist, track="1095574708,2000000002", auto_add=True
+        )
+
+        assert len(self._writes(rig)) == 1
+        assert "Stopped at 1095574708" in result
         assert "rate-limiting" in result
 
 

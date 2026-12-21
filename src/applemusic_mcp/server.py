@@ -2878,6 +2878,9 @@ def _add_to_library_api(catalog_ids: list[str], content_type: str = "songs") -> 
             params={type_param: ",".join(catalog_ids)},
             timeout=REQUEST_TIMEOUT,
         )
+        amp_api.note_status(response.status_code, amp_api.API)
+        if response.status_code == 429:
+            return False, _THROTTLED_REASON
         if response.status_code in (200, 201, 202, 204):
             return True, f"Added {len(catalog_ids)} {type_label}(s) to library"
         if response.status_code in (401, 403):
@@ -4950,6 +4953,10 @@ def _playlist_add(
                     errors.append(f"No name found for {track_id}")
                     continue
 
+                if song and not song.library_id and not auto_add:
+                    errors.append(_not_in_library_msg(song))
+                    continue
+
                 # Check duplicates for IDs
                 if not allow_duplicates:
                     success, exists = asc.track_exists_in_playlist(
@@ -4960,10 +4967,10 @@ def _playlist_add(
                         continue
 
                 if song and not song.library_id:
-                    if not auto_add:
-                        errors.append(_not_in_library_msg(song))
-                        continue
                     success, msg = _add_catalog_song_to_library(song)
+                    if msg == _THROTTLED_REASON:
+                        errors.append(_throttled_at_msg(track_id))
+                        break
                     if not success:
                         errors.append(f"{song.label}: couldn't add to your library: {msg}")
                         continue
@@ -5114,6 +5121,9 @@ def _playlist_add(
                     steps.append(f"Skipped {_not_in_library_msg(song)}")
                     continue
                 success, msg = _add_catalog_song_to_library(song)
+                if msg == _THROTTLED_REASON:
+                    steps.append(f"  Warning: {_throttled_at_msg(track_id)}")
+                    break
                 if not success:
                     steps.append(f"  Warning: couldn't add {song.label} to your library: {msg}")
                     continue

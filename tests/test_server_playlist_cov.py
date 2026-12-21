@@ -4661,7 +4661,7 @@ class TestPlaylistAddIdsAppleScriptMode:
             },
         )
         _library_search_finds_nothing()
-        result = server._playlist_add("My PL", "1234567890")
+        result = server._playlist_add("My PL", "1234567890", auto_add=True)
         assert "Skipped duplicate: Hey Jude" in result
 
     @responses_lib.activate
@@ -4688,7 +4688,9 @@ class TestPlaylistAddIdsAppleScriptMode:
         )
         monkeypatch.setattr(server.asc, "track_exists_in_playlist", lambda pl, n, a: (True, False))
         monkeypatch.setattr(
-            server.asc, "add_track_to_playlist", lambda pl, name, artist: (False, "not found")
+            server.asc,
+            "add_track_to_playlist",
+            lambda pl, name, artist: (False, f"Track not found: {name}"),
         )
         monkeypatch.setattr(
             server,
@@ -4703,7 +4705,7 @@ class TestPlaylistAddIdsAppleScriptMode:
         )
         _library_search_finds_nothing()
         result = server._playlist_add("My PL", "1234567890", auto_add=True)
-        assert "Errors" in result or "not found" in result.lower()
+        assert "Hey Jude: not in Music.app on this Mac yet" in result
 
     @responses_lib.activate
     def test_catalog_id_verify_false_no_verify(
