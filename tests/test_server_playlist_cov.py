@@ -4344,7 +4344,7 @@ class TestPlaylistAddAlbum:
         )
         _library_search_finds_nothing()
         result = server._playlist_add("My PL", album="Abbey Road", auto_add=True)
-        assert "Come Together" in result
+        assert "Added 1 track(s)" in result
 
     @responses_lib.activate
     def test_album_by_catalog_id_success(
@@ -4412,7 +4412,7 @@ class TestPlaylistAddAlbum:
         )
         _library_search_finds_nothing()
         result = server._playlist_add("My PL", album="1234567890", auto_add=True)
-        assert "Come Together" in result
+        assert "Added 1 track(s)" in result
 
     @responses_lib.activate
     def test_album_by_catalog_id_api_error(
@@ -4579,7 +4579,7 @@ class TestPlaylistAddAlbum:
         )
         _library_search_finds_nothing()
         result = server._playlist_add("My PL", album="Abbey Road", artist="Beatles", auto_add=True)
-        assert "Come Together" in result
+        assert "Added 1 track(s)" in result
 
 
 # ---------------------------------------------------------------------------
@@ -4960,7 +4960,7 @@ class TestPlaylistAddApiModeBranches:
                 status=200,
             )
         result = server._playlist_add("p.dest", "1234567890", auto_add=True)
-        assert "couldn't add Song A - Artist to your library" in result
+        assert "Song A - Artist: library add not confirmed" in result
 
 
 # ---------------------------------------------------------------------------

@@ -2849,6 +2849,9 @@ def _find_track_id(name: str, artist: str = "") -> tuple[str | None, str | None,
     return None, None, ""
 
 
+_LIBRARY_ADD_TIMED_OUT = "Apple didn't reply in time, so the add may have gone through"
+
+
 def _add_to_library_api(catalog_ids: list[str], content_type: str = "songs") -> tuple[bool, str]:
     """Add content to library by catalog ID.
 
@@ -2889,6 +2892,8 @@ def _add_to_library_api(catalog_ids: list[str], content_type: str = "songs") -> 
                 "expired. Re-run `applemusic-mcp login` or `applemusic-mcp login --dev`."
             )
         return False, f"API returned status {response.status_code}"
+    except requests.exceptions.ReadTimeout:
+        return False, _LIBRARY_ADD_TIMED_OUT
     except Exception as e:
         return False, str(e)
 
@@ -2971,8 +2976,9 @@ def _not_in_library_msg(song: _CatalogSong) -> str:
 
 def _add_catalog_song_to_library(song: _CatalogSong) -> tuple[bool, str]:
     success, msg = _add_to_library_api([song.catalog_id])
-    if success:
-        audit_log.log_action("add_to_library", {"tracks": [song.label], "method": "api"})
+    if success or msg == _LIBRARY_ADD_TIMED_OUT:
+        track = song.label if success else f"{song.label} (not confirmed: {msg})"
+        audit_log.log_action("add_to_library", {"tracks": [track], "method": "api"})
     return success, msg
 
 
@@ -4972,7 +4978,7 @@ def _playlist_add(
                         errors.append(_throttled_at_msg(track_id))
                         break
                     if not success:
-                        errors.append(f"{song.label}: couldn't add to your library: {msg}")
+                        errors.append(f"{song.label}: library add not confirmed: {msg}")
                         continue
                     added_to_library.append(song.label)
                     # Wait a moment for library sync
@@ -5125,7 +5131,7 @@ def _playlist_add(
                     steps.append(f"  Warning: {_throttled_at_msg(track_id)}")
                     break
                 if not success:
-                    steps.append(f"  Warning: couldn't add {song.label} to your library: {msg}")
+                    steps.append(f"  Warning: {song.label}: library add not confirmed: {msg}")
                     continue
                 steps.append(f"Added to your library (Apple accepted the request): {song.label}")
 

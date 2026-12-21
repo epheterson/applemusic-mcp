@@ -4811,6 +4811,18 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert "Added to your library" in result
         assert "ADD TO LIBRARY: 1 track(s)" in server.config(action="audit-log")
 
+    @pytest.mark.parametrize("playlist", ["Test", "p.test"])
+    def test_timed_out_library_add_is_reported_as_unconfirmed(self, playlist, rig):
+        self._library_has(rig, "999999999")
+        rig.http.replace(
+            "POST", f"{server.BASE_URL}/me/library", body=requests.exceptions.ReadTimeout()
+        )
+
+        result = server.playlist(action="add", playlist=playlist, track="1095574708", auto_add=True)
+
+        assert "may have gone through" in result
+        assert "may have gone through" in server.config(action="audit-log")
+
     def test_playlist_id_add_attaches_the_requested_edition(self, rig):
         for catalog_id in ("999999999", "999999999", "1095574708"):  # synced on the third search
             self._library_has(rig, catalog_id)
