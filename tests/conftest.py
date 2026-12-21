@@ -164,6 +164,16 @@ def _stub_web_token_harvest():
         yield
 
 
+# The verify and rollback waits exist for Music.app's real sync lag. Against mocks
+# they only cost wall time (about 30s of the suite), so zero them for every test.
+@pytest.fixture(autouse=True)
+def _no_music_app_settle_waits(monkeypatch):
+    from applemusic_mcp import server
+
+    monkeypatch.setattr(server, "_VERIFY_DELAY_S", 0)
+    monkeypatch.setattr(server, "_ROLLBACK_SETTLE_S", 0)
+
+
 # Mock audit log for all tests to avoid polluting real audit log
 @pytest.fixture(autouse=True)
 def mock_audit_log_for_all_tests(tmp_path):
