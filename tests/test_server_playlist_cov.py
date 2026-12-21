@@ -4863,8 +4863,7 @@ class TestPlaylistAddApiModeBranches:
             status=200,
         )
         result = server._playlist_add("p.dest", "i.libsong1")
-        # Track is a duplicate -> "No new tracks to add to the playlist"
-        assert "already" in result.lower() or "step" in result.lower() or isinstance(result, str)
+        assert "Skipped duplicate" in result
 
     @responses_lib.activate
     def test_api_mode_exception_handler(

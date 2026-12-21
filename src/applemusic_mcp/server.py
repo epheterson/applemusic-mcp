@@ -2947,7 +2947,7 @@ def _look_up_catalog_song(catalog_id: str) -> tuple[Optional[_CatalogSong], str]
             return None, problem
         return _CatalogSong(catalog_id, name, attrs.get("artistName", ""), library_id), ""
     except Exception as e:
-        return None, f"Could not look up {catalog_id}: {e}"
+        return None, f"Could not look up {catalog_id}: {_api_error(e)}"
 
 
 def _not_in_library_msg(song: _CatalogSong) -> str:
@@ -4923,7 +4923,7 @@ def _playlist_add(
                             timeout=REQUEST_TIMEOUT,
                         )
                     except requests.exceptions.RequestException as e:
-                        errors.append(f"Could not get info for {track_id}: {e}")
+                        errors.append(f"Could not get info for {track_id}: {_api_error(e)}")
                         continue
                     if response.status_code != 200:
                         errors.append(f"Could not get info for {track_id}")
@@ -5111,10 +5111,13 @@ def _playlist_add(
                 for attempt in range(10):
                     if attempt > 0:
                         time.sleep(0.1)
-                    library_id, _ = _find_library_id(song.catalog_id, song.name)
-                    if library_id:
+                    library_id, problem = _find_library_id(song.catalog_id, song.name)
+                    if library_id or problem == _THROTTLED_REASON:
                         break
-                else:
+                if problem == _THROTTLED_REASON:
+                    steps.append(f"  Warning: {problem}")
+                    break
+                if not library_id:
                     steps.append(f"  Warning: could not find '{song.name}' in library after adding")
                     continue
 
@@ -5195,7 +5198,7 @@ def _playlist_add(
         return "\n".join(steps)
 
     except requests.exceptions.RequestException as e:
-        return f"API Error: {str(e)}\n" + "\n".join(steps)
+        return f"{_api_error(e)}\n" + "\n".join(steps)
     except (FileNotFoundError, ValueError) as e:
         return f"Error: {str(e)}\n" + "\n".join(steps)
 
@@ -5772,17 +5775,19 @@ def _add_landed(result: str) -> bool:
     native AppleScript truth and emit honest failure strings; we read them strictly."""
     low = result.lower()
     fail_markers = (
-        "error",
-        "did not persist",
-        "couldn't confirm",
         "could not confirm",
-        "re-run",
-        "syncing",
-        "nothing added",
+        "couldn't confirm",
+        "did not persist",
+        "error",
+        "not added",
+        "not confirmed",
         "not found",
+        "nothing added",
+        "re-run",
         "relaunch",
         "revert",
         "skipped",
+        "syncing",
     )
     if any(m in low for m in fail_markers):
         return False

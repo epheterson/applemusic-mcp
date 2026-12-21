@@ -283,6 +283,8 @@ def test_add_landed_is_conservative():
     assert server._add_landed("Added X to Y (via Music.app)") is True
     for bad in [
         "Error: nope",
+        "Added 0 track(s) to 'P':\n\n⚠️ 1 track(s) were NOT added",
+        "Added 1 track(s) to 'P':\n  + track 1 (accepted by Apple but not confirmed yet)",
         "Added but did not persist after retry",
         "couldn't confirm",
         "re-run this add",
