@@ -3320,8 +3320,7 @@ class TestPlaylistAddApiMode:
     def test_api_mode_catalog_track_found_in_library(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
-        """API mode: an added catalog track that DOES appear in library search
-        exercises the found_id success branch (server.py:3713-3725), then gets
+        """API mode: an added catalog track that DOES appear in library search gets
         added to the playlist. Fully mocked — never touches a real account.
         (allow_duplicates=True / verify=False skip the extra dup/verify calls.)"""
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
@@ -4864,7 +4863,7 @@ class TestPlaylistAddApiModeBranches:
             status=200,
         )
         result = server._playlist_add("p.dest", "i.libsong1")
-        # Track is a duplicate -> "All tracks already in playlist"
+        # Track is a duplicate -> "No new tracks to add to the playlist"
         assert "already" in result.lower() or "step" in result.lower() or isinstance(result, str)
 
     @responses_lib.activate

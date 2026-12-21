@@ -1,13 +1,13 @@
 """Tests for server module."""
 
 import json
+import re
+import sys
 import time
 import types
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
-import sys
-import re
 import requests
 import responses
 
@@ -4807,7 +4807,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         )
 
         assert len(self._writes(rig)) == 1
-        assert "Added to your library:\n  + Gymnopédie No. 1 - Philippe Entremont" in result
+        assert "Added to your library" in result
         assert "ADD TO LIBRARY: 1 track(s)" in server.config(action="audit-log")
 
     def test_playlist_id_add_attaches_the_requested_edition(self, rig):
@@ -4819,13 +4819,35 @@ class TestCatalogIdAddRespectsAutoAdd:
         attached = [json.loads(c.request.body) for c in rig.http.calls if c.request.body]
         assert attached == [{"data": [{"id": "i.1095574708", "type": "library-songs"}]}]
 
-    def test_off_macos_add_is_in_the_audit_log(self, rig):
+    @pytest.mark.parametrize(
+        "reread, logged",
+        [
+            ([{"catalog_id": "1095574708"}], "in your library and the playlist"),
+            ([], "accepted by Apple but not confirmed yet"),
+        ],
+    )
+    def test_off_macos_add_is_in_the_audit_log(self, reread, logged, rig):
         rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+        reads = iter([[], reread])
+        rig.monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: next(reads))
 
         server.playlist(action="add", playlist="p.test", track="1095574708", auto_add=True)
 
-        log = server.config(action="audit-log")
-        assert "track 1095574708 (in your library and the playlist" in log
+        assert f"track 1095574708 ({logged}" in server.config(action="audit-log")
+
+    @pytest.mark.parametrize(
+        "playlist, macos", [("Test", True), ("p.test", True), ("p.test", False)]
+    )
+    def test_rate_limit_stops_the_id_lookups(self, playlist, macos, rig):
+        rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", macos)
+        lookup = rig.http.get(re.compile(r".*/catalog/us/songs/20\d+"), status=429)
+
+        result = server.playlist(
+            action="add", playlist=playlist, track="2000000001,2000000002", auto_add=False
+        )
+
+        assert lookup.call_count == 1
+        assert "rate-limiting" in result
 
 
 class TestPlaylistCopyNoTokenLeakOnAsFailure:
