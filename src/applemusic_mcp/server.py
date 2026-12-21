@@ -1429,6 +1429,13 @@ _THROTTLED_REASON = (
 _SESSION_THROTTLED_MSG = f"Error: {_THROTTLED_REASON}"
 
 
+def _throttled_at_msg(track_id: str) -> str:
+    return (
+        f"Stopped at {track_id}: it and anything after it were not added to the playlist. "
+        f"{_THROTTLED_REASON}"
+    )
+
+
 def _api_error(e: Exception) -> str:
     """Render a failed ``requests`` call for the user, and record its status.
 
@@ -1741,9 +1748,10 @@ def _playlist_add_api(
             if not auto_add:
                 song, problem = _look_up_catalog_song(r.value)
                 if song is None:
-                    errors.append(problem)
                     if problem == _THROTTLED_REASON:
+                        errors.append(_throttled_at_msg(r.value))
                         break
+                    errors.append(problem)
                     continue
                 if not song.library_id:
                     skipped.append(_not_in_library_msg(song))
@@ -1814,6 +1822,8 @@ def _playlist_add_api(
         if errors:
             msg += "\n" + "\n".join(errors)
         return msg
+    notes = "".join(f"\n  ~ skipped: {s}" for s in skipped)
+    notes += "".join(f"\n  - {e}" for e in errors)
     ok, msg = amp_api.add_tracks(pid, items)
     if not ok:
         # A 401/403 is ambiguous: either the web session expired, OR the playlist
@@ -1827,15 +1837,18 @@ def _playlist_add_api(
                     f"Error: {msg}. Can't tell whether your session expired or this "
                     "playlist just isn't writable over the web API — you're rate-limited "
                     "right now, so the check that would distinguish them can't run. "
-                    "Retry once the window clears."
+                    "Retry once the window clears." + notes
                 )
             if st == "expired":
-                return f"Error: your web session expired — re-run `applemusic-mcp login`. ({msg})"
+                return (
+                    f"Error: your web session expired — re-run `applemusic-mcp login`. ({msg})"
+                    + notes
+                )
             return (
                 f"Error: couldn't add to '{playlist}' over the web API ({msg}). This "
                 "playlist was likely created in Music.app, which the web API can't "
                 "modify. On macOS it's edited locally instead; off macOS, add to an "
-                "API-created playlist."
+                "API-created playlist." + notes
             )
         # The amp-api tracks endpoint reliably 500s ("Unable to update tracks",
         # code 50001) for Music.app-made and Apple-curated playlists — the web API
@@ -1846,9 +1859,9 @@ def _playlist_add_api(
                 f"Error: '{playlist}' can't be modified over the Apple Music web API "
                 "— it was created in Music.app (or is Apple-curated). On macOS the "
                 "tool edits it locally through Music.app; off macOS, the API can't "
-                "add to these playlists."
+                "add to these playlists." + notes
             )
-        return f"Error: {msg}"
+        return f"Error: {msg}{notes}"
     # Apple answers 2xx and SILENTLY DROPS ids it won't accept, so len(items) is a
     # request, not a receipt — reporting it as "Added N" is the #42 pattern again:
     # a failure presenting as success. Re-read and say what actually landed.
@@ -1891,11 +1904,7 @@ def _playlist_add_api(
         out += "\n\n(Couldn't confirm what landed: re-reading the playlist failed.)"
     if fuzzy:
         out += f"\n{_format_fuzzy_match(fuzzy)}"
-    if skipped:
-        out += "\n" + "\n".join(f"  ~ skipped: {s}" for s in skipped)
-    if errors:
-        out += "\n" + "\n".join(f"  - {e}" for e in errors)
-    return out
+    return out + notes
 
 
 def _library_remove_api(track: str, artist: str = "") -> str:
@@ -4489,9 +4498,10 @@ def _playlist_add_preview(
             if not auto_add:
                 catalog_song, problem = _look_up_catalog_song(r.value)
                 if catalog_song is None:
-                    problems.append(problem)
                     if problem == _THROTTLED_REASON:
+                        problems.append(_throttled_at_msg(r.value))
                         break
+                    problems.append(problem)
                     continue
                 if not catalog_song.library_id:
                     would_skip.append(_not_in_library_msg(catalog_song))
@@ -4775,7 +4785,7 @@ def _playlist_add(
                         ids_list.append(catalog_id)
 
             except Exception as e:
-                steps.append(f"Album '{r.value}': {e}")
+                steps.append(f"Album '{r.value}': {_api_error(e)}")
     elif album and track:
         # Album is used as disambiguation filter — pass album name through to names_list
         for item in names_list:
@@ -4909,9 +4919,10 @@ def _playlist_add(
                 if _is_catalog_id(track_id):
                     song, problem = _look_up_catalog_song(track_id)
                     if song is None:
-                        errors.append(problem)
                         if problem == _THROTTLED_REASON:
+                            errors.append(_throttled_at_msg(track_id))
                             break
+                        errors.append(problem)
                         continue
                     name, artist_name = song.name, song.artist
                 else:
@@ -5092,9 +5103,10 @@ def _playlist_add(
 
             song, problem = _look_up_catalog_song(track_id)
             if song is None:
-                steps.append(f"  Warning: {problem}")
                 if problem == _THROTTLED_REASON:
+                    steps.append(f"  Warning: {_throttled_at_msg(track_id)}")
                     break
+                steps.append(f"  Warning: {problem}")
                 continue
             library_id = song.library_id
             if not library_id:
@@ -5115,7 +5127,7 @@ def _playlist_add(
                     if library_id or problem == _THROTTLED_REASON:
                         break
                 if problem == _THROTTLED_REASON:
-                    steps.append(f"  Warning: {problem}")
+                    steps.append(f"  Warning: {_throttled_at_msg(track_id)}")
                     break
                 if not library_id:
                     steps.append(f"  Warning: could not find '{song.name}' in library after adding")
@@ -7481,8 +7493,8 @@ def _catalog_match_tracks(
         lines.append(
             f"\nReviewed and happy? Add them with:\n"
             f"  playlist(action='add', playlist='<name>', track='{ids}', auto_add=True)\n"
-            "auto_add=True also adds the ones you don't have to your library; without it they're "
-            "skipped."
+            "auto_add=True also adds the ones you don't have to your library; with auto_add "
+            "off they're skipped."
         )
     inexact = [m for m in matched if m["confidence"] not in ("exact", "id")]
     if inexact:

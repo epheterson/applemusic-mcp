@@ -4847,6 +4847,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         )
 
         assert lookup.call_count == 1
+        assert "Stopped at 2000000001" in result
         assert "rate-limiting" in result
 
 
