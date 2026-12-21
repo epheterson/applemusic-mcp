@@ -2,6 +2,7 @@
 
 import json
 import time
+import types
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -4672,6 +4673,8 @@ class TestPlaylistAddIdsRequireToken:
             json={"data": [{"attributes": {"name": "Song", "artistName": "Artist"}}]},
         )
 
+        responses.add(responses.GET, f"{server.BASE_URL}/me/library/search", json={"results": {}})
+
         result = server._playlist_add(
             playlist="Test",
             track="6776384588",
@@ -4706,6 +4709,100 @@ class TestPlaylistAddIdsRequireToken:
 
         assert "isn't allowed at this server's permission level (music)" in result
         assert "API token" not in result
+
+
+class TestCatalogIdAddRespectsAutoAdd:
+    SONG = {"name": "Gymnopédie No. 1", "artistName": "Philippe Entremont"}
+
+    @pytest.fixture
+    def rig(self, mock_config_dir, monkeypatch):
+        """A playlist, an album, and catalog song 1095574708 over fake HTTP and Music.app."""
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(server.time, "sleep", lambda _: None)
+        monkeypatch.setattr(server, "get_headers", lambda: {})
+        monkeypatch.setattr(server, "get_storefront", lambda: "us")
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
+        monkeypatch.setattr(server.amp_api, "_headers", lambda: {})
+
+        mock_asc = MagicMock()
+        mock_asc.get_playlist_names.return_value = (True, ["Test"])
+        mock_asc.track_exists_in_playlist.return_value = (True, False)
+        mock_asc.add_track_to_playlist.return_value = (False, "Track not found: Gymnopédie No. 1")
+        monkeypatch.setattr(server, "asc", mock_asc)
+
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as http:
+            song = {"id": "1095574708", "attributes": self.SONG}
+            playlist_tracks = re.compile(r"https://[^/]+/v1/me/library/playlists/p\.test/tracks")
+            http.get(f"{server.BASE_URL}/catalog/us/songs/1095574708", json={"data": [song]})
+            http.get(
+                f"{server.BASE_URL}/catalog/us/albums/1095574700/tracks", json={"data": [song]}
+            )
+            http.get(playlist_tracks, json={"data": []})
+            http.get(re.compile(r"https://[^/]+/v1/me/library/playlists(\?|$)"), json={"data": []})
+            http.post(f"{server.BASE_URL}/me/library", status=202)
+            http.post(playlist_tracks, status=204)
+            yield types.SimpleNamespace(asc=mock_asc, http=http, monkeypatch=monkeypatch)
+
+    def _library_has(self, rig, catalog_id, **page):
+        """The library search finds one song of this title, with this catalog ID."""
+        song = {
+            "id": "i.owned",
+            "attributes": {**self.SONG, "playParams": {"catalogId": catalog_id}},
+        }
+        rig.http.get(
+            f"{server.BASE_URL}/me/library/search",
+            json={"results": {"library-songs": {"data": [song], **page}}},
+        )
+
+    def _writes(self, rig):
+        return [c.request.url for c in rig.http.calls if c.request.method == "POST"]
+
+    @pytest.mark.parametrize(
+        "add, macos",
+        [
+            ({"playlist": "Test", "track": "1095574708"}, True),
+            ({"playlist": "Test", "album": "1095574700"}, True),
+            ({"playlist": "p.test", "track": "1095574708"}, True),
+            ({"playlist": "p.test", "track": "1095574708"}, False),
+            ({"playlist": "p.test", "track": "1095574708", "dry_run": True}, True),
+        ],
+        ids=["track", "album", "playlist-id", "off-macos", "dry-run"],
+    )
+    def test_auto_add_off_leaves_the_library_alone(self, add, macos, rig):
+        rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", macos)
+        self._library_has(rig, "999999999")  # another edition
+
+        result = server.playlist(action="add", auto_add=False, **add)
+
+        assert self._writes(rig) == []
+        assert not rig.asc.add_track_to_playlist.called
+        assert "not in your library" in result
+        assert "Would add" not in result
+
+    @pytest.mark.parametrize(
+        "playlist, macos", [("Test", True), ("p.test", True), ("p.test", False)]
+    )
+    def test_auto_add_off_adds_a_song_already_in_the_library(self, playlist, macos, rig):
+        rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", macos)
+        rig.asc.add_track_to_playlist.return_value = (True, "ok")
+        self._library_has(rig, "999999999", next="/v1/me/library/search?offset=25")
+        self._library_has(rig, "1095574708")
+
+        result = server.playlist(
+            action="add", playlist=playlist, track="1095574708", auto_add=False, verify=False
+        )
+
+        assert "Added 1 track(s)" in result
+        assert not [url for url in self._writes(rig) if "/me/library?" in url]
+
+    def test_library_add_is_reported_when_the_playlist_add_fails(self, rig):
+        self._library_has(rig, "999999999")
+
+        result = server.playlist(action="add", playlist="Test", track="1095574708", auto_add=True)
+
+        assert len(self._writes(rig)) == 1
+        assert "Added to your library:\n  + Gymnopédie No. 1 - Philippe Entremont" in result
+        assert "ADD TO LIBRARY: 1 track(s)" in server.config(action="audit-log")
 
 
 class TestPlaylistCopyNoTokenLeakOnAsFailure:

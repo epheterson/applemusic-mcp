@@ -32,6 +32,14 @@ def _empty_playlist_contents(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+def _library_search_finds_nothing() -> None:
+    responses_lib.add(
+        responses_lib.GET,
+        "https://api.music.apple.com/v1/me/library/search",
+        json={"results": {}},
+    )
+
+
 def _write_tokens(config_dir, dev_token: str, user_token: str) -> None:
     (config_dir / "developer_token.json").write_text(
         json.dumps({"token": dev_token, "expires": time.time() + 86400 * 60})
@@ -463,7 +471,7 @@ class TestPlaylistAddApi:
     def test_with_catalog_id_track(self, monkeypatch):
         """Catalog ID (all digits 9+) is added directly without search."""
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
-        result = server._playlist_add_api("p.abc123", "1234567890")
+        result = server._playlist_add_api("p.abc123", "1234567890", auto_add=True)
         assert "Added" in result
 
     def test_fuzzy_match_info_in_output(self, monkeypatch):
@@ -2792,7 +2800,7 @@ class TestPlaylistAddApiErrorHandling:
         monkeypatch.setattr(server.amp_api, "search_catalog_songs", lambda q, n: [])
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
         # "1234567890" is catalog ID (added), "MissingTrack" not found -> errors
-        result = server._playlist_add_api("p.abc123", "1234567890, MissingTrack")
+        result = server._playlist_add_api("p.abc123", "1234567890, MissingTrack", auto_add=True)
         assert "Added" in result
         assert "not found" in result.lower() or "MissingTrack" in result
 
@@ -3305,8 +3313,8 @@ class TestPlaylistAddApiMode:
                 json={"results": {"library-songs": {"data": []}}},
                 status=200,
             )
-        result = server._playlist_add("p.dest", "1234567890")
-        assert isinstance(result, str)
+        result = server._playlist_add("p.dest", "1234567890", auto_add=True)
+        assert "No valid library IDs" in result
 
     @responses_lib.activate
     def test_api_mode_catalog_track_found_in_library(
@@ -3350,7 +3358,9 @@ class TestPlaylistAddApiMode:
             "https://api.music.apple.com/v1/me/library/playlists/p.dest/tracks",
             status=204,
         )
-        result = server._playlist_add("p.dest", "1234567890", allow_duplicates=True, verify=False)
+        result = server._playlist_add(
+            "p.dest", "1234567890", allow_duplicates=True, verify=False, auto_add=True
+        )
         assert "Found in library" in result and "Song A" in result
 
 
@@ -4328,8 +4338,9 @@ class TestPlaylistAddAlbum:
                 "output_format": "text",
             },
         )
-        result = server._playlist_add("My PL", album="Abbey Road")
-        assert isinstance(result, str)
+        _library_search_finds_nothing()
+        result = server._playlist_add("My PL", album="Abbey Road", auto_add=True)
+        assert "Come Together" in result
 
     @responses_lib.activate
     def test_album_by_catalog_id_success(
@@ -4395,8 +4406,9 @@ class TestPlaylistAddAlbum:
                 "output_format": "text",
             },
         )
-        result = server._playlist_add("My PL", album="1234567890")
-        assert isinstance(result, str)
+        _library_search_finds_nothing()
+        result = server._playlist_add("My PL", album="1234567890", auto_add=True)
+        assert "Come Together" in result
 
     @responses_lib.activate
     def test_album_by_catalog_id_api_error(
@@ -4561,8 +4573,9 @@ class TestPlaylistAddAlbum:
                 "output_format": "text",
             },
         )
-        result = server._playlist_add("My PL", album="Abbey Road", artist="Beatles")
-        assert isinstance(result, str)
+        _library_search_finds_nothing()
+        result = server._playlist_add("My PL", album="Abbey Road", artist="Beatles", auto_add=True)
+        assert "Come Together" in result
 
 
 # ---------------------------------------------------------------------------
@@ -4643,8 +4656,9 @@ class TestPlaylistAddIdsAppleScriptMode:
                 "output_format": "text",
             },
         )
+        _library_search_finds_nothing()
         result = server._playlist_add("My PL", "1234567890")
-        assert "Skipped" in result or "No tracks" in result or isinstance(result, str)
+        assert "Skipped duplicate: Hey Jude" in result
 
     @responses_lib.activate
     def test_catalog_id_add_fails(
@@ -4683,7 +4697,8 @@ class TestPlaylistAddIdsAppleScriptMode:
                 "output_format": "text",
             },
         )
-        result = server._playlist_add("My PL", "1234567890")
+        _library_search_finds_nothing()
+        result = server._playlist_add("My PL", "1234567890", auto_add=True)
         assert "Errors" in result or "not found" in result.lower()
 
     @responses_lib.activate
@@ -4724,8 +4739,9 @@ class TestPlaylistAddIdsAppleScriptMode:
             },
         )
         # verify=False skips the track verification
-        result = server._playlist_add("My PL", "1234567890", verify=False)
-        assert "Added" in result or "Hey Jude" in result
+        _library_search_finds_nothing()
+        result = server._playlist_add("My PL", "1234567890", verify=False, auto_add=True)
+        assert "Added 1 track(s)" in result
 
     @responses_lib.activate
     def test_catalog_id_verify_retry_fails(
@@ -4767,8 +4783,9 @@ class TestPlaylistAddIdsAppleScriptMode:
                 "output_format": "text",
             },
         )
-        result = server._playlist_add("My PL", "1234567890", verify=True)
-        assert "Errors" in result or "persist" in result.lower() or isinstance(result, str)
+        _library_search_finds_nothing()
+        result = server._playlist_add("My PL", "1234567890", verify=True, auto_add=True)
+        assert "did not persist after retry" in result
 
 
 # ---------------------------------------------------------------------------
@@ -4810,7 +4827,7 @@ class TestPlaylistAddApiModeBranches:
                 json={"results": {"library-songs": {"data": []}}},
                 status=200,
             )
-        result = server._playlist_add("p.dest", "Song A")
+        result = server._playlist_add("p.dest", "Song A", auto_add=True)
         assert isinstance(result, str)
 
     @responses_lib.activate
@@ -4937,8 +4954,8 @@ class TestPlaylistAddApiModeBranches:
                 json={"results": {"library-songs": {"data": []}}},
                 status=200,
             )
-        result = server._playlist_add("p.dest", "1234567890")
-        assert isinstance(result, str)
+        result = server._playlist_add("p.dest", "1234567890", auto_add=True)
+        assert "couldn't add Song A - Artist to your library" in result
 
 
 # ---------------------------------------------------------------------------
@@ -5835,21 +5852,21 @@ class TestPlaylistAddRemainingCoverage:
 
         monkeypatch.setattr(server.asc, "add_track_to_playlist", add_track)
         monkeypatch.setattr(server, "_verify_track_in_playlist", verify_track)
-        result = server._playlist_add("My PL", "1234567890")
+        _library_search_finds_nothing()
+        result = server._playlist_add("My PL", "1234567890", auto_add=True)
         # Retry succeeded -> added.append at line 3585
-        assert "Come Together" in result or isinstance(result, str)
+        assert "Added 1 track(s)" in result
 
     @responses_lib.activate
-    def test_added_and_errors_with_nonempty_steps(
+    def test_added_and_errors_reports_both(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
-        """Line 3617: elif added and errors: ... if steps: msg += steps."""
+        """A name that fails and a catalog ID that lands are both reported."""
         self._base_monkeypatches(monkeypatch)
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         monkeypatch.setattr(
             server, "time", type("T", (), {"sleep": staticmethod(lambda s: None)})()
         )
-        # Catalog ID -> steps gets "Adding catalog ID..." message, then added gets track
         responses_lib.add(
             responses_lib.POST,
             "https://api.music.apple.com/v1/me/library",
@@ -5878,10 +5895,9 @@ class TestPlaylistAddRemainingCoverage:
             lambda pl, n, a, alb: (False, "not found", None),
         )
         # Pass both a failing name AND a catalog ID
-        result = server._playlist_add("My PL", "Song Fail\n1234567890")
-        # added=[CometTogether], errors=[SongFail], steps=["Adding catalog ID..."]
-        # -> elif added and errors: + if steps: msg += steps (line 3617)
-        assert isinstance(result, str)
+        _library_search_finds_nothing()
+        result = server._playlist_add("My PL", "Song Fail\n1234567890", auto_add=True)
+        assert "Added 1 track(s), 1 failed" in result
 
     @responses_lib.activate
     def test_no_tracks_added_no_steps(
@@ -6216,7 +6232,11 @@ class TestPlaylistAddDryRun:
     def test_catalog_ids_pass_through_and_dedup(self, monkeypatch):
         self._stub(monkeypatch, existing=[{"catalog_id": "1441164805", "name": "Yesterday"}])
         result = server.playlist(
-            action="add", playlist="My Playlist", track="1441164805,1234567890", dry_run=True
+            action="add",
+            playlist="My Playlist",
+            track="1441164805,1234567890",
+            dry_run=True,
+            auto_add=True,
         )
         assert "already in" in result
         assert "+ track 1234567890" in result
