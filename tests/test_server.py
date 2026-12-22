@@ -4994,7 +4994,9 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert "Stopped at i.b" in result and "allow_duplicates" not in result
 
     def test_swap_keeps_the_old_song_when_the_new_one_cannot_be_checked(self, one_song_playlist):
+        """A catalog ID skips the swap's own re-check, so the add must report the miss."""
         rig = one_song_playlist
+        self._apple_says_owned(rig, "i.b")
         rig.http.get(f"{server.BASE_URL}/me/library/songs/i.b", json={"data": []})
         removed = []
         rig.monkeypatch.setattr(server, "_playlist_remove", lambda *a, **k: removed.append(a) or "")
@@ -5002,9 +5004,9 @@ class TestCatalogIdAddRespectsAutoAdd:
             server, "_playlist_remove_api", lambda *a, **k: removed.append(a) or ""
         )
 
-        result = server.playlist(action="add", playlist="p.test", track="i.b", replace="A")
+        result = server.playlist(action="add", playlist="p.test", track="1095574708", replace="A")
 
-        assert "Not added: i.b" in result
+        assert "Not added: Gymnopédie No. 1" in result
         assert removed == [] and self._writes(rig) == []
 
     def test_add_to_a_playlist_called_not_added_counts_as_landed(self):
