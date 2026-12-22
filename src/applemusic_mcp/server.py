@@ -110,6 +110,7 @@ class FuzzyMatchResult:
     normalized_match: str  # The normalized matched name
     transformations: list[str]  # List of transformations applied
     match_type: str  # "exact", "fuzzy", "fuzzy_partial", "partial" or "other_artist"
+    wanted_artist: str = ""  # Set for "other_artist": the artist that wasn't found
 
 
 @dataclass
@@ -1780,18 +1781,30 @@ def _playlist_add_api(
             items.append((r.value, "library-songs"))
             added_names.append(f"library track {r.value}")
         elif r.input_type in (InputType.NAME, InputType.JSON_OBJECT):
-            q = f"{r.value} {r.artist or artist}".strip()
             # auto_add controls whether a name NOT already in your library is pulled
             # from the catalog (parity with native): off → only add it if it's already
             # in your library; on → search the catalog. Either way, de-dup.
             hit = None
             want_artist = r.artist or artist
             # Fetch several and pick one whose title actually corresponds, rather
-            # than trusting the search's first row — see _pick_resolved_song.
+            # than trusting the search's first row.
             if auto_add:
-                songs = amp_api.search_catalog_songs(q, 5)
-                pick, _conf = _pick_resolved_song(songs, r.value, want_artist)
-                hit = {"id": pick["id"], **pick} if pick else None
+                term = _catalog_search_term(r.value, want_artist)
+                songs = [
+                    {"id": s["id"], "attributes": {"name": s["name"], "artistName": s["artist"]}}
+                    for s in amp_api.search_catalog_songs(term, 5)
+                ]
+                match, song_fuzzy = _match_catalog_song(songs, r.value, want_artist)
+                refusal = _other_artist_refusal(match, song_fuzzy)
+                if refusal:
+                    errors.append(f"{r.value}: {refusal}")
+                    continue
+                if match:
+                    hit = {
+                        "id": match["id"],
+                        "name": _song_title(match),
+                        "artist": _song_credit(match),
+                    }
             else:
                 # By title alone: Apple's library search finds nothing for
                 # "title artist". The picker matches the artist on the results.
@@ -2570,15 +2583,179 @@ def _build_track_results(
     return "\n".join(output)
 
 
+def _catalog_search_term(name: str, artist: str = "") -> str:
+    return f"{name} {artist}" if artist else re.sub(r" [-–—] ", " ", name)
+
+
+def _song_title(song: dict) -> str:
+    return song.get("attributes", {}).get("name", "")
+
+
+def _song_credit(song: dict) -> str:
+    return song.get("attributes", {}).get("artistName", "")
+
+
+def _same_name(a: str, b: str) -> bool:
+    """Equal once normalized, or as typed for a name like "!!!" that normalizes to nothing."""
+    if not _normalize_for_match(a):
+        return a.strip().lower() == b.strip().lower()
+    return _loose_equals(a, b)
+
+
+def _as_typed(name: str) -> str:
+    """Lowercased, without the accents and curly quotes people leave out when typing."""
+    return re.sub("[‘’ʼ]", "'", re.sub("[“”]", '"', _fold_latin_marks(name.strip().lower())))
+
+
+def _without_version(title: str) -> str:
+    """"Yesterday" for "Yesterday (Remastered 2009)" or "Yesterday - Live"."""
+    return re.sub(r"\([^)]*\)|\[[^\]]*\]| - .*", "", title).strip() or title
+
+
+def _title_distance(name: str, title: str) -> int | None:
+    """0 for the same title, 1 for a version such as "Yesterday (Remastered 2009)", else None."""
+    if _same_name(name, title):
+        return 0
+    return 1 if _same_name(name, _without_version(title)) else None
+
+
+_LONGER_NAME = 2
+
+
+def _credit_distance(artist: str, credit: str) -> int | None:
+    """0 for the artist alone, 1 for a joint credit such as "Queen & David Bowie",
+    _LONGER_NAME for one such as "Queen Tribute Band", else None."""
+    # Runs of parts, not single parts: "Earth, Wind & Fire" has separators of its own.
+    parts = re.split(r"(\s*[,&+]\s*|\s+(?:and|feat\.?|featuring|with|x)\s+)", credit, flags=re.I)
+    names = [
+        "".join(parts[start:end])
+        for start in range(0, len(parts), 2)
+        for end in range(start + 1, len(parts) + 1, 2)
+    ]
+    # "Beatles" is The Beatles, but The Smile isn't Smile.
+    named = [n for n in names if _same_name(artist, n) or _same_name(f"the {artist}", n)]
+    if named:
+        return 0 if credit in named else 1
+    if _normalize_for_match(artist) and _loose_contains(artist, credit):
+        return _LONGER_NAME
+    return None
+
+
+def _match_title(songs: list[dict], name: str) -> tuple[dict | None, FuzzyMatchResult | None]:
+    """The first song with the same title, preferring one as typed, else the best partial match."""
+    same = [s for s in songs if _same_name(name, _song_title(s))]
+    if not same:
+        return _fuzzy_match_entity(name, songs, _song_title)
+    song = min(same, key=lambda s: _as_typed(name) != _as_typed(_song_title(s)))
+    return song, _title_match(name, song, "fuzzy")
+
+
+def _title_match(name: str, song: dict, match_type: str) -> FuzzyMatchResult | None:
+    title = _song_title(song)
+    if title.lower() == name.strip().lower():
+        return None
+    return FuzzyMatchResult(
+        matched_name=title,
+        query=name,
+        normalized_query=_normalize_for_match(name),
+        normalized_match=_normalize_for_match(title),
+        transformations=[],
+        match_type=match_type,
+    )
+
+
+def _match_catalog_song(
+    songs: list[dict], name: str, artist: str = ""
+) -> tuple[dict | None, FuzzyMatchResult | None]:
+    """Pick the search result matching name and optional artist.
+
+    The closest title and credit together win, and a closer title breaks a tie. A song
+    by anyone else is marked "other_artist"; see _other_artist_refusal.
+
+    A name like "Song - Artist", given without an artist, is matched as that, as
+    "Artist - Song", and as a whole title such as "Yesterday - Remastered 2009".
+    """
+    artist = artist.strip()
+    guesses = [] if artist else _split_track_artist_candidates(name)
+    if not artist and not guesses:
+        return _match_title(songs, name)
+
+    readings = guesses or [(name, artist)]
+    by_artist, ranked = [], []
+    for title, by in readings:
+        for song in songs:
+            credit_off = _credit_distance(by, _song_credit(song))
+            # A guess must be credited: "Life Goes On - Live" isn't by Oliver Tree.
+            if credit_off is None or (guesses and credit_off == _LONGER_NAME):
+                continue
+            by_artist.append((credit_off, title, song))
+            title_off = _title_distance(title, _song_title(song))
+            if title_off is None:
+                continue
+            rank = (
+                title_off + credit_off,
+                title_off,
+                _as_typed(by) != _as_typed(_song_credit(song)),
+                _as_typed(title) != _as_typed(_song_title(song)),
+            )
+            ranked.append((rank, title, song))
+    if ranked:
+        rank, title, song = min(ranked, key=lambda r: r[0])
+        return song, _title_match(title, song, "partial" if rank[1] else "fuzzy")
+
+    # Only the same title: "Hurt (Johnny Cash Cover)" contains "Hurt - Johnny Cash".
+    if guesses and any(_same_name(name, _song_title(s)) for s in songs):
+        return _match_title(songs, name)
+
+    by_artist.sort(key=lambda c: c[0])
+    for title, _ in readings:
+        theirs = [song for _, wanted, song in by_artist if wanted == title]
+        if guesses:
+            # "Kansas - Live" isn't "Song for America (Live)" by Kansas.
+            core = _without_version(title)
+            theirs = [s for s in theirs if _loose_contains(core, _without_version(_song_title(s)))]
+        matched, fuzzy_result = _fuzzy_match_entity(title, theirs, _song_title)
+        if matched:
+            return matched, fuzzy_result
+
+    closest = []
+    for title, by in readings:
+        others = [s for s in songs if _credit_distance(by, _song_credit(s)) in (None, _LONGER_NAME)]
+        closest.append((title, by, _match_title(others, title)[0]))
+    # The same title first, so "Johnny Cash - Hurt" isn't "not found by Hurt".
+    title, by, song = min(
+        closest, key=lambda c: (c[2] is None, not c[2] or not _same_name(c[0], _song_title(c[2])))
+    )
+    if not song:
+        return None, None
+    # Often a cover or another song of the same name, so never call it exact.
+    # Returned, not dropped: Apple may list the artist in another script.
+    return song, FuzzyMatchResult(
+        matched_name=_song_title(song),
+        query=title,
+        normalized_query=title.lower(),
+        normalized_match=_song_title(song).lower(),
+        transformations=[],
+        match_type="other_artist",
+        wanted_artist=by,
+    )
+
+
+def _other_artist_refusal(song: dict | None, fuzzy: FuzzyMatchResult | None) -> str:
+    """Why not to add a song matched by title alone, or "" when the artist matched."""
+    if not song or not fuzzy or fuzzy.match_type != "other_artist":
+        return ""
+    attrs = song.get("attributes", {})
+    return (
+        f"not found by {fuzzy.wanted_artist}. Closest is {attrs.get('name', '')} by "
+        f"{attrs.get('artistName', 'Unknown')}; if that's the one, add it by ID: {song.get('id')}"
+    )
+
+
 def _find_matching_catalog_song(
     name: str, artist: str = ""
 ) -> tuple[dict | None, str | None, FuzzyMatchResult | None]:
     """Search catalog and find a song matching name and optional artist.
-
-    Matching priority:
-    1. Exact match (case-insensitive) on name, with artist filter
-    2. Partial match (name in song_name), with artist filter
-    3. Match on name only (relaxes artist constraint), marked "other_artist"
 
     Args:
         name: Track name to search for
@@ -2586,57 +2763,18 @@ def _find_matching_catalog_song(
 
     Returns:
         Tuple of (song_dict, error_message, fuzzy_match_result)
-        - On success: (song dict, None, fuzzy_result or None)
+        - On success: (song dict, None, fuzzy_result or None); see _match_catalog_song
         - On not found: (None, "Not found in catalog", None)
     """
-    search_term = f"{name} {artist}".strip() if artist else name
-    songs = _search_catalog_songs(search_term, limit=5)  # Get more results for fuzzy
-
+    songs = _search_catalog_songs(_catalog_search_term(name, artist), limit=5)
     if not songs:
         return None, _catalog_miss_reason("Not found in catalog"), None
 
-    # Filter by artist first if provided
-    def artist_matches(song: dict) -> bool:
-        if not artist:
-            return True
-        song_artist = song.get("attributes", {}).get("artistName", "")
-        return _loose_contains(artist, song_artist)
-
-    # Candidates that match artist filter
-    artist_filtered = [s for s in songs if artist_matches(s)]
-
-    # Use generic fuzzy matching on name
-    def song_name_extractor(song: dict) -> str:
-        return song.get("attributes", {}).get("name", "")
-
-    # Try fuzzy match on artist-filtered songs first
-    matched = None
-    fuzzy_result = None
-    if artist_filtered:
-        matched, fuzzy_result = _fuzzy_match_entity(name, artist_filtered, song_name_extractor)
-        if matched:
-            _cache_song_metadata(matched)
-            return matched, None, fuzzy_result
-
-    # If no match with artist filter, try all songs (relaxed matching)
-    if artist and not matched:
-        matched, fuzzy_result = _fuzzy_match_entity(name, songs, song_name_extractor)
-        if matched:
-            _cache_song_metadata(matched)
-            # Often a cover or another song of the same name, so never call it exact.
-            # Not refused outright: Apple may list the artist in another script.
-            found = song_name_extractor(matched)
-            fuzzy_result = FuzzyMatchResult(
-                matched_name=found,
-                query=name,
-                normalized_query=name.lower(),
-                normalized_match=found.lower(),
-                transformations=fuzzy_result.transformations if fuzzy_result else [],
-                match_type="other_artist",
-            )
-            return matched, None, fuzzy_result
-
-    return None, "Not found in catalog", None
+    matched, fuzzy_result = _match_catalog_song(songs, name, artist)
+    if not matched:
+        return None, "Not found in catalog", None
+    _cache_song_metadata(matched)
+    return matched, None, fuzzy_result
 
 
 def _cache_song_metadata(song: dict) -> None:
@@ -2817,9 +2955,8 @@ def _find_track_id(name: str, artist: str = "") -> tuple[str | None, str | None,
         - If in library: (library_id, None, "Name - Artist")
         - If in catalog only: (None, catalog_id, "Name - Artist")
         - If not found: (None, None, "")
+        - If the catalog has only another artist's: (None, None, why it was refused)
     """
-    search_term = f"{name} {artist}".strip() if artist else name
-
     # 1. Search library first, by title alone: Apple's library search finds
     # nothing for "title artist". The artist is matched on the results.
     library_songs = _search_library_songs(name, limit=25)
@@ -2840,36 +2977,14 @@ def _find_track_id(name: str, artist: str = "") -> tuple[str | None, str | None,
         return library_id, None, display
 
     # 2. Fall back to catalog
-    catalog_songs = _search_catalog_songs(search_term, limit=5)
-    for song in catalog_songs:
-        attrs = song.get("attributes", {})
-        song_name = attrs.get("name", "")
-        song_artist = attrs.get("artistName", "")
-
-        # Partial match on name
-        if not _loose_contains(name, song_name):
-            continue
-        # Partial match on artist if provided
-        if artist and not _loose_contains(artist, song_artist):
-            continue
-
-        catalog_id = song.get("id", "")
-        display = f"{song_name} - {song_artist}"
-
-        # Cache for later lookups
-        cache = get_track_cache()
-        cache.set_track_metadata(
-            explicit="Yes" if attrs.get("contentRating") == "explicit" else "No",
-            catalog_id=catalog_id,
-            isrc=attrs.get("isrc") or None,
-            name=song_name,
-            artist=song_artist,
-            album=attrs.get("albumName", ""),
-        )
-
-        return None, catalog_id, display
-
-    return None, None, ""
+    match, _error, fuzzy = _find_matching_catalog_song(name, artist)
+    if not match:
+        return None, None, ""
+    refusal = _other_artist_refusal(match, fuzzy)
+    if refusal:
+        return None, None, refusal
+    attrs = match.get("attributes", {})
+    return None, match["id"], f"{attrs.get('name', '')} - {attrs.get('artistName', '')}"
 
 
 _LIBRARY_ADD_UNANSWERED = "Apple's reply never arrived, so the add may have gone through"
@@ -3044,14 +3159,13 @@ def _split_track_artist_candidates(combined: str) -> list[tuple[str, str]]:
     conventional write order. Reverse form (Artist - Song) as a safety net for
     users who wrote it backwards. Last-dash variants cover multi-dash names
     like "Sgt. Pepper's Lonely Hearts Club Band - Reprise - The Beatles".
-    Callers should only feed this function inputs gated on "Track not found"
-    errors — don't second-guess a first-attempt success.
     """
-    if " - " not in combined:
+    dashes = list(re.finditer(r" [-–—] ", combined))
+    if not dashes:
         return []
     candidates: list[tuple[str, str]] = []
     # Forward form (Song - Artist) — the common convention
-    first_idx = combined.find(" - ")
+    first_idx = dashes[0].start()
     left = combined[:first_idx].strip()
     right = combined[first_idx + 3 :].strip()
     if left and right:
@@ -3059,7 +3173,7 @@ def _split_track_artist_candidates(combined: str) -> list[tuple[str, str]]:
         # Reverse form (Artist - Song) in case user wrote it backwards
         candidates.append((right, left))
     # Last-dash split differs from first-dash when multiple ' - ' present
-    last_idx = combined.rfind(" - ")
+    last_idx = dashes[-1].start()
     if last_idx != first_idx:
         left_l = combined[:last_idx].strip()
         right_l = combined[last_idx + 3 :].strip()
@@ -3233,8 +3347,8 @@ def _unified_auto_search_to_playlist(
     search). Otherwise falls back to UI automation, which uses Music.app's
     search field + hover-click add buttons — no API credentials needed.
 
-    Preprocesses open-ended "Song - Artist" input by splitting on ' - ' so both
-    search paths get a clean query. Post-validates each path via
+    Splits open-ended "Song - Artist" input on ' - ' to check for the song
+    afterwards. Post-validates each path via
     ``_verify_track_in_playlist`` so a claimed success that didn't actually
     land the expected track is caught and reported (or retried via the next
     path).
@@ -3244,9 +3358,7 @@ def _unified_auto_search_to_playlist(
     """
     steps: list[str] = []
 
-    # Preprocess free-form input: split "Song - Artist" into (name, artist) so
-    # both catalog searches run against a clean query. Only split when no
-    # artist was supplied — respect explicit caller intent.
+    # Only split when no artist was supplied — respect explicit caller intent.
     search_name = track_name
     search_artist = artist
     if not artist and " - " in track_name:
@@ -3272,9 +3384,7 @@ def _unified_auto_search_to_playlist(
             steps,
         )
 
-    ok, result, api_steps = _auto_search_and_add_to_playlist(
-        search_name, search_artist, playlist_name
-    )
+    ok, result, api_steps = _auto_search_and_add_to_playlist(track_name, artist, playlist_name)
     steps.extend(api_steps)
     if ok and _verify_track_in_playlist(playlist_name, search_name, search_artist):
         return True, result, steps
@@ -3348,7 +3458,6 @@ def _auto_search_and_add_to_playlist(
     """
     steps = []
     library_note = ""
-    catalog_search = f"{track_name} {artist}" if artist else track_name
 
     try:
         headers = get_headers()
@@ -3357,7 +3466,11 @@ def _auto_search_and_add_to_playlist(
         response = requests.get(
             f"{BASE_URL}/catalog/{get_storefront()}/search",
             headers=headers,
-            params={"term": catalog_search, "types": "songs", "limit": 3},
+            params={
+                "term": _catalog_search_term(track_name, artist),
+                "types": "songs",
+                "limit": 5,
+            },
             timeout=REQUEST_TIMEOUT,
         )
 
@@ -3367,11 +3480,13 @@ def _auto_search_and_add_to_playlist(
         data = response.json()
         songs = data.get("results", {}).get("songs", {}).get("data", [])
 
-        if not songs:
-            return False, f"Not found in library or catalog", steps
+        song, fuzzy = _match_catalog_song(songs, track_name, artist)
+        if not song:
+            return False, "Not found in library or catalog", steps
+        refusal = _other_artist_refusal(song, fuzzy)
+        if refusal:
+            return False, refusal, steps
 
-        # Take the first match
-        song = songs[0]
         catalog_id = song["id"]
         attrs = song.get("attributes", {})
         found_name = attrs.get("name", "")
@@ -4638,6 +4753,10 @@ def _playlist_add_preview(
                 break
             problems.append(f"{r.value}: {err or 'Not found in catalog'}")
             continue
+        refusal = _other_artist_refusal(song, fuzzy)
+        if refusal:
+            problems.append(f"{r.value}: {refusal}")
+            continue
         attrs = song.get("attributes", {})
         name = attrs.get("name", "")
         cid = song.get("id", "")
@@ -5180,6 +5299,8 @@ def _playlist_add(
                 elif catalog_id:
                     ids_list.append(catalog_id)
                     steps.append(f"Found in catalog: {display}")
+                elif display:
+                    steps.append(f"{name}: {display}")
                 else:
                     steps.append(f"Could not find '{name}' in library or catalog")
 
@@ -6606,11 +6727,9 @@ def _library_add(
             return
         attrs = song.get("attributes", {})
         catalog_id = song.get("id")
-        if fuzzy_result and fuzzy_result.match_type == "other_artist":
-            errors.append(
-                f"{name}: not found by {search_artist}. Closest is {attrs.get('name', name)} by "
-                f"{attrs.get('artistName', 'Unknown')}; if that's the one, add it by ID: {catalog_id}"
-            )
+        refusal = _other_artist_refusal(song, fuzzy_result)
+        if refusal:
+            errors.append(f"{name}: {refusal}")
             return
         success, msg = _add_to_library_api([catalog_id], "songs")
         if success:

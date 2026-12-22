@@ -406,6 +406,8 @@ class TestSplitTrackArtistCandidates:
         assert ("A", "B - C") in got
         assert ("B - C", "A") in got
         assert ("A - B", "C") in got
+        # Music.app only finds a title with the dash it is stored with.
+        assert ("A – B", "C") in server._split_track_artist_candidates("A – B - C")
 
     def test_forward_form_first(self):
         """Forward form (Song - Artist, the convention) is always tried first."""
@@ -4864,7 +4866,7 @@ class TestCatalogIdAddRespectsAutoAdd:
 
     @pytest.mark.parametrize(
         "playlist, track",
-        [("Test", "1095574708"), ("p.test", "1095574708"), ("Test", "satie piano")],
+        [("Test", "1095574708"), ("p.test", "1095574708"), ("Test", "Gymnopédie No. 1")],
         ids=["track", "playlist-id", "name"],
     )
     @pytest.mark.parametrize(
