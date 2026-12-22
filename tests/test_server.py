@@ -4982,6 +4982,22 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert attached == [{"data": [{"id": "i.mine", "type": "library-songs"}]}]
         assert search.call_count == 0
 
+    def test_names_listed_with_an_id_are_added_too(self, rig):
+        self._apple_says_owned(rig, "i.mine")
+        jude = {"id": "i.jude", "attributes": {"name": "Hey Jude", "artistName": "The Beatles"}}
+        rig.http.get(
+            f"{server.BASE_URL}/me/library/search",
+            json={"results": {"library-songs": {"data": [jude]}}},
+        )
+
+        result = server.playlist(
+            action="add", playlist="p.test", track="1095574708,Hey Jude,Let It Be", auto_add=False
+        )
+
+        [attached] = [json.loads(c.request.body) for c in rig.http.calls if c.request.body]
+        assert {song["id"] for song in attached["data"]} == {"i.mine", "i.jude"}
+        assert "Could not find 'Let It Be'" in result
+
     def test_an_unowned_song_takes_one_lookup(self, rig):
         self._apple_says_owned(rig)
         search = rig.http.get(f"{server.BASE_URL}/me/library/search", json={"results": {}})

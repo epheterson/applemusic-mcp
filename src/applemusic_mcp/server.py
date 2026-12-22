@@ -5168,20 +5168,19 @@ def _playlist_add(
     # === API mode (playlist by ID) ===
     try:
         headers = get_headers()
-        if not ids_list:
-            # In API mode with names, search library first, then catalog
-            for track_obj in names_list:
-                name = track_obj["name"]
-                track_artist = track_obj["artist"]
-                library_id, catalog_id, display = _find_track_id(name, track_artist)
-                if library_id:
-                    ids_list.append(library_id)
-                    steps.append(f"Found in library: {display}")
-                elif catalog_id:
-                    ids_list.append(catalog_id)
-                    steps.append(f"Found in catalog: {display}")
-                else:
-                    steps.append(f"Could not find '{name}' in library or catalog")
+        # In API mode with names, search library first, then catalog
+        for track_obj in names_list:
+            name = track_obj["name"]
+            track_artist = track_obj["artist"]
+            library_id, catalog_id, display = _find_track_id(name, track_artist)
+            if library_id:
+                ids_list.append(library_id)
+                steps.append(f"Found in library: {display}")
+            elif catalog_id:
+                ids_list.append(catalog_id)
+                steps.append(f"Found in catalog: {display}")
+            else:
+                steps.append(f"Could not find '{name}' in library or catalog")
 
         if not ids_list:
             # Check if UI fallback handled all tracks successfully
