@@ -532,19 +532,21 @@ def test_get_tracks_exception_swallowed():
 
 
 @responses.activate
-def test_search_library_songs_non_200_empty():
+def test_search_library_songs_non_200_raises():
     responses.add(responses.GET, f"{amp_api.AMP}/me/library/search", status=500)
-    assert amp_api.search_library_songs("x") == []
+    with pytest.raises(amp_api.SearchError, match="library search failed: status 500"):
+        amp_api.search_library_songs("x")
 
 
 @responses.activate
-def test_search_library_songs_exception_empty():
+def test_search_library_songs_exception_raises():
     responses.add(
         responses.GET,
         f"{amp_api.AMP}/me/library/search",
         body=requests.exceptions.ConnectionError("down"),
     )
-    assert amp_api.search_library_songs("x") == []
+    with pytest.raises(amp_api.SearchError, match="library search failed: .*ConnectionError"):
+        amp_api.search_library_songs("x")
 
 
 # --- search_catalog_songs (ok, non-200, exception) -------------------------
@@ -573,19 +575,21 @@ def test_search_catalog_songs_shape_and_storefront():
 
 
 @responses.activate
-def test_search_catalog_songs_non_200_empty():
+def test_search_catalog_songs_non_200_raises():
     responses.add(responses.GET, f"{amp_api.AMP}/catalog/us/search", status=404)
-    assert amp_api.search_catalog_songs("x") == []
+    with pytest.raises(amp_api.SearchError, match="catalog search failed: status 404"):
+        amp_api.search_catalog_songs("x")
 
 
 @responses.activate
-def test_search_catalog_songs_exception_empty():
+def test_search_catalog_songs_exception_raises():
     responses.add(
         responses.GET,
         f"{amp_api.AMP}/catalog/us/search",
         body=requests.exceptions.ConnectionError("down"),
     )
-    assert amp_api.search_catalog_songs("x") == []
+    with pytest.raises(amp_api.SearchError, match="catalog search failed: .*ConnectionError"):
+        amp_api.search_catalog_songs("x")
 
 
 # --- mutation exception paths ----------------------------------------------

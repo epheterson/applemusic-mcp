@@ -40,8 +40,9 @@ logger = logging.getLogger(__name__)
 #
 #   1. The reads below swallow non-200 and return empty, so a throttle looks
 #      exactly like "no such song". Callers that would otherwise report a
-#      false "not found" ask ``throttled_recently()`` instead. (``get_tracks``
-#      is the exception: it returns None on a failed read.)
+#      false "not found" ask ``throttled_recently()`` instead. (Two
+#      exceptions: ``get_tracks`` returns None on a failed read, and the song
+#      searches raise SearchError on any failure but a 429.)
 #   2. Probing to find out (``session_status()``) costs a REQUEST, and every
 #      request inside a rolling window pushes the recovery further out. So a
 #      known-recent 429 short-circuits the probe rather than spending one.
@@ -301,6 +302,18 @@ def get_tracks(playlist_id: str) -> Optional[list[dict]]:
     return out
 
 
+class SearchError(Exception):
+    """A search failed, so whether the song exists is unknown; ``str()`` is the
+    user-facing reason."""
+
+
+def _search_error(where: str, e: Exception) -> SearchError:
+    reason = str(e)
+    if isinstance(e, requests.exceptions.RequestException):
+        reason = f"no usable reply from Apple Music ({e.__class__.__name__})"
+    return SearchError(f"{where} search failed: {reason}")
+
+
 def search_library_songs(term: str, limit: int = 25) -> list[dict]:
     """Search the user's library: [{id, name, artist, catalog_id}]. The ``id`` is
     the library-song id (i.xxx) needed to remove it from the library."""
@@ -312,8 +325,10 @@ def search_library_songs(term: str, limit: int = 25) -> list[dict]:
             timeout=TIMEOUT,
         )
         note_status(r.status_code)
-        if r.status_code != 200:
+        if r.status_code == 429:
             return []
+        if r.status_code != 200:
+            raise SearchError(f"library search failed: {_err(r, 'search_library_songs')}")
         songs = r.json().get("results", {}).get("library-songs", {}).get("data", [])
         out = []
         for s in songs:
@@ -328,8 +343,10 @@ def search_library_songs(term: str, limit: int = 25) -> list[dict]:
                 }
             )
         return out
-    except Exception:
-        return []
+    except SearchError:
+        raise
+    except Exception as e:
+        raise _search_error("library", e) from e
 
 
 def search_catalog_songs(term: str, limit: int = 5) -> list[dict]:
@@ -342,12 +359,14 @@ def search_catalog_songs(term: str, limit: int = 5) -> list[dict]:
             params={"term": term, "types": "songs", "limit": min(limit, 25)},
             timeout=TIMEOUT,
         )
-        # An empty return on failure is indistinguishable from "no such song",
+        # An empty return on a 429 is indistinguishable from "no such song",
         # which is how a throttle turns into a bulk run full of false negatives
         # (#42). Record the status so the caller can name the real cause.
         note_status(r.status_code)
-        if r.status_code != 200:
+        if r.status_code == 429:
             return []
+        if r.status_code != 200:
+            raise SearchError(f"catalog search failed: {_err(r, 'search_catalog_songs')}")
         songs = r.json().get("results", {}).get("songs", {}).get("data", [])
         return [
             {
@@ -357,8 +376,10 @@ def search_catalog_songs(term: str, limit: int = 5) -> list[dict]:
             }
             for s in songs
         ]
-    except Exception:
-        return []
+    except SearchError:
+        raise
+    except Exception as e:
+        raise _search_error("catalog", e) from e
 
 
 # --- mutations -------------------------------------------------------------

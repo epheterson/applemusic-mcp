@@ -1451,6 +1451,10 @@ def _throttled_at_msg(track_id: str) -> str:
     )
 
 
+def _search_failed_msg(name: str, reason: object) -> str:
+    return f"Could not look up '{name}': {reason}"
+
+
 def _api_error(e: Exception) -> str:
     """Render a failed ``requests`` call for the user, and record its status.
 
@@ -1788,35 +1792,41 @@ def _playlist_add_api(
             want_artist = r.artist or artist
             # Fetch several and pick one whose title actually corresponds, rather
             # than trusting the search's first row — see _pick_resolved_song.
+            try:
+                if auto_add:
+                    songs = amp_api.search_catalog_songs(q, 5)
+                else:
+                    # By title alone: Apple's library search finds nothing for
+                    # "title artist". The picker matches the artist on the results.
+                    libs = amp_api.search_library_songs(r.value, 25)
+            except amp_api.SearchError as e:
+                errors.append(_search_failed_msg(r.value, e))
+                continue
             if auto_add:
-                songs = amp_api.search_catalog_songs(q, 5)
                 pick, _conf = _pick_resolved_song(songs, r.value, want_artist)
                 hit = {"id": pick["id"], **pick} if pick else None
             else:
-                # By title alone: Apple's library search finds nothing for
-                # "title artist". The picker matches the artist on the results.
-                libs = amp_api.search_library_songs(r.value, 25)
                 pick, _conf = _pick_resolved_song(libs, r.value, want_artist, strict_artist=True)
                 if pick:
                     # The catalog id goes in "id"; the library id is kept for a song
                     # that has no catalog id. (Spreading pick last let its library
                     # id overwrite the catalog id.)
                     hit = {**pick, "id": pick.get("catalog_id"), "library_id": pick.get("id")}
+            if hit is None:
+                # A rate-limited search returns EMPTY, not an error — reporting
+                # "not found in catalog" here is how a throttle silently becomes
+                # a run full of false negatives (#42). Name the real cause, and
+                # stop resolving: more requests inside Apple's rolling window
+                # only push the recovery further out.
+                if amp_api.throttled_recently(rail=amp_api.WEB):
+                    errors.append(_throttled_at_msg(r.value))
+                    break
+                if auto_add:
+                    errors.append(f"{r.value}: not found in catalog")
                 else:
                     skipped.append(
                         f"{r.value} (not in your library — set auto_add=True to add it from the catalog)"
                     )
-            if hit is None:
-                if auto_add:
-                    # A rate-limited search returns EMPTY, not an error — reporting
-                    # "not found in catalog" here is how a throttle silently becomes
-                    # a run full of false negatives (#42). Name the real cause, and
-                    # stop resolving: more requests inside Apple's rolling window
-                    # only push the recovery further out.
-                    if amp_api.throttled_recently():
-                        errors.append(_THROTTLED_REASON)
-                        break
-                    errors.append(f"{r.value}: not found in catalog")
             elif _dup(cid=hit.get("id"), nm=hit.get("name")):
                 skipped.append(f"{hit.get('name')} - {hit.get('artist')} (already in the playlist)")
             else:
@@ -1919,6 +1929,14 @@ def _playlist_add_api(
     return out + notes
 
 
+def _search_or_empty(search, *args) -> list[dict]:
+    """Run a song search, treating a failure as no results."""
+    try:
+        return search(*args)
+    except amp_api.SearchError:
+        return []
+
+
 def _library_remove_api(track: str, artist: str = "") -> str:
     """Remove track(s) from the user's library over the API (cross-platform):
     find matching library songs, then DELETE each by its library-song id."""
@@ -1926,7 +1944,7 @@ def _library_remove_api(track: str, artist: str = "") -> str:
         return "Error: Provide track parameter"
     # By title alone: Apple's library search finds nothing for "title artist".
     # The artist is matched on the results below.
-    songs = amp_api.search_library_songs(track)
+    songs = _search_or_empty(amp_api.search_library_songs, track)
     tl = track.lower()
     al = artist.lower()
     matches = [
@@ -2588,9 +2606,13 @@ def _find_matching_catalog_song(
         Tuple of (song_dict, error_message, fuzzy_match_result)
         - On success: (song dict, None, fuzzy_result or None)
         - On not found: (None, "Not found in catalog", None)
+        - On a failed search: (None, the reason, None)
     """
     search_term = f"{name} {artist}".strip() if artist else name
-    songs = _search_catalog_songs(search_term, limit=5)  # Get more results for fuzzy
+    try:
+        songs = _search_catalog_songs(search_term, limit=5)  # Get more results for fuzzy
+    except amp_api.SearchError as e:
+        return None, str(e), None
 
     if not songs:
         return None, _catalog_miss_reason("Not found in catalog"), None
@@ -2666,9 +2688,12 @@ def _search_catalog_songs(query: str, limit: int = 5) -> list[dict]:
 
     Returns:
         List of song dicts with 'id', 'attributes' (name, artistName, etc.)
-        Empty list on error — including a 429, which is recorded via
-        ``amp_api.note_status`` so callers can say "rate limited" instead of
-        the false "not found" an empty list would otherwise imply (#42).
+        Empty list on a 429, which is recorded via ``amp_api.note_status`` so
+        callers can say "rate limited" instead of the false "not found" an
+        empty list would otherwise imply (#42).
+
+    Raises:
+        amp_api.SearchError: the search failed for any other reason.
     """
     try:
         headers = get_headers()
@@ -2684,9 +2709,11 @@ def _search_catalog_songs(query: str, limit: int = 5) -> list[dict]:
             return data.get("results", {}).get("songs", {}).get("data", [])
     except capabilities.CapabilityDenied:
         raise  # a level refusal is not "not found"
-    except Exception:
-        pass
-    return []
+    except Exception as e:
+        raise amp_api.SearchError(f"catalog search failed: {_api_error(e)}") from e
+    if response.status_code == 429:
+        return []
+    raise amp_api.SearchError(f"catalog search failed: status {response.status_code}")
 
 
 def _search_catalog_albums(query: str, limit: int = 5) -> list[dict]:
@@ -2784,7 +2811,10 @@ def _search_library_songs(query: str, limit: int = 5) -> list[dict]:
 
     Returns:
         List of song dicts with 'id', 'attributes' (name, artistName, etc.)
-        Empty list on error.
+        Empty list on a 429.
+
+    Raises:
+        amp_api.SearchError: the search failed for any other reason.
     """
     try:
         headers = get_headers()
@@ -2797,9 +2827,11 @@ def _search_library_songs(query: str, limit: int = 5) -> list[dict]:
         if response.status_code == 200:
             data = response.json()
             return data.get("results", {}).get("library-songs", {}).get("data", [])
-    except Exception:
-        pass
-    return []
+    except Exception as e:
+        raise amp_api.SearchError(f"library search failed: {_api_error(e)}") from e
+    if response.status_code == 429:
+        return []
+    raise amp_api.SearchError(f"library search failed: status {response.status_code}")
 
 
 def _find_track_id(name: str, artist: str = "") -> tuple[str | None, str | None, str]:
@@ -2817,12 +2849,20 @@ def _find_track_id(name: str, artist: str = "") -> tuple[str | None, str | None,
         - If in library: (library_id, None, "Name - Artist")
         - If in catalog only: (None, catalog_id, "Name - Artist")
         - If not found: (None, None, "")
+
+    Raises:
+        amp_api.SearchError: nothing matched, and at least one search failed.
     """
     search_term = f"{name} {artist}".strip() if artist else name
 
     # 1. Search library first, by title alone: Apple's library search finds
     # nothing for "title artist". The artist is matched on the results.
-    library_songs = _search_library_songs(name, limit=25)
+    failures = []
+    try:
+        library_songs = _search_library_songs(name, limit=25)
+    except amp_api.SearchError as e:
+        library_songs = []
+        failures.append(str(e))
     for song in library_songs:
         attrs = song.get("attributes", {})
         song_name = attrs.get("name", "")
@@ -2840,7 +2880,11 @@ def _find_track_id(name: str, artist: str = "") -> tuple[str | None, str | None,
         return library_id, None, display
 
     # 2. Fall back to catalog
-    catalog_songs = _search_catalog_songs(search_term, limit=5)
+    try:
+        catalog_songs = _search_catalog_songs(search_term, limit=5)
+    except amp_api.SearchError as e:
+        catalog_songs = []
+        failures.append(str(e))
     for song in catalog_songs:
         attrs = song.get("attributes", {})
         song_name = attrs.get("name", "")
@@ -2869,6 +2913,8 @@ def _find_track_id(name: str, artist: str = "") -> tuple[str | None, str | None,
 
         return None, catalog_id, display
 
+    if failures:
+        raise amp_api.SearchError("; ".join(failures))
     return None, None, ""
 
 
@@ -4601,12 +4647,19 @@ def _playlist_add_preview(
             # in your library and never pulls from the catalog. Searching the catalog
             # here would promise adds that the real run skips.
             # By title alone, as the real add does (see _playlist_add_api).
-            libs = amp_api.search_library_songs(r.value, 25)
+            try:
+                libs = amp_api.search_library_songs(r.value, 25)
+            except amp_api.SearchError as e:
+                problems.append(_search_failed_msg(r.value, e))
+                continue
             pick, lib_conf = _pick_resolved_song(
                 libs, r.value, r.artist or artist, strict_artist=True
             )
             libs = [pick] if pick else []
             if not libs:
+                if amp_api.throttled_recently(rail=amp_api.WEB):
+                    problems.append(_throttled_at_msg(r.value))
+                    break
                 would_skip.append(
                     f"{r.value} (not in your library — set auto_add=True to add it "
                     "from the catalog)"
@@ -5173,7 +5226,14 @@ def _playlist_add(
             for track_obj in names_list:
                 name = track_obj["name"]
                 track_artist = track_obj["artist"]
-                library_id, catalog_id, display = _find_track_id(name, track_artist)
+                try:
+                    library_id, catalog_id, display = _find_track_id(name, track_artist)
+                except amp_api.SearchError as e:
+                    steps.append(_search_failed_msg(name, e))
+                    if amp_api.throttled_recently(rail=amp_api.API):
+                        steps.append(f"  Warning: {_throttled_at_msg(name)}")
+                        break
+                    continue
                 if library_id:
                     ids_list.append(library_id)
                     steps.append(f"Found in library: {display}")
@@ -7952,7 +8012,9 @@ def _resolve_explicit_ratings(tracks: list[dict], budget: int = _CLEAN_VERIFY_BU
             stats["unverified"] += 1
             continue
         try:
-            hits = _search_catalog_songs(f"{t.get('name', '')} {t.get('artist', '')}".strip(), 5)
+            hits = _search_or_empty(
+                _search_catalog_songs, f"{t.get('name', '')} {t.get('artist', '')}".strip(), 5
+            )
         except FileNotFoundError:
             # No credentials: every remaining lookup will fail the same way,
             # so stop asking and say so once.
@@ -8928,7 +8990,7 @@ def _library_rate(
 
     # API fallback for love/dislike (catalog rating path)
     search_term = f"{track_name} {track_artist}".strip() if track_artist else track_name
-    songs = _search_catalog_songs(search_term, limit=5)
+    songs = _search_or_empty(_search_catalog_songs, search_term, 5)
 
     for song in songs:
         attrs = song.get("attributes", {})
@@ -10235,7 +10297,7 @@ def _queue_resolve_catalog_id(track: str, artist: str = "") -> Optional[str]:
         return None
     if t.isdigit():
         return t
-    songs = amp_api.search_catalog_songs(f"{t} {artist}".strip(), 5)
+    songs = _search_or_empty(amp_api.search_catalog_songs, f"{t} {artist}".strip(), 5)
     pick, _conf = _pick_resolved_song(songs, t, artist)
     return pick["id"] if pick else None
 
@@ -11101,7 +11163,7 @@ def _playback_play(
             "Searching the Apple Music catalog", "api"
         )
     search_term = f"{track_name} {track_artist}".strip() if track_artist else track_name
-    songs = _search_catalog_songs(search_term, limit=5)
+    songs = _search_or_empty(_search_catalog_songs, search_term, 5)
 
     # Find best match
     for song in songs:

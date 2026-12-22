@@ -1286,8 +1286,8 @@ class TestSearchLibrarySongs:
             "https://api.music.apple.com/v1/me/library/search",
             status=500,
         )
-        result = server._search_library_songs("anything")
-        assert result == []
+        with pytest.raises(server.amp_api.SearchError, match="status 500"):
+            server._search_library_songs("anything")
 
 
 # ---------------------------------------------------------------------------
@@ -2377,9 +2377,8 @@ class TestSearchExceptionPaths:
     """server.py:1803-1804, 1830-1831, 1913-1914 — except branches hit when get_headers raises."""
 
     def test_search_catalog_songs_exception(self, mock_config_dir):
-        # No tokens → get_headers() raises → except Exception caught at 1803-1804
-        result = server._search_catalog_songs("test")
-        assert result == []
+        with pytest.raises(server.amp_api.SearchError, match="token not found"):
+            server._search_catalog_songs("test")
 
     def test_search_catalog_albums_exception(self, mock_config_dir):
         # No tokens → get_headers() raises → except Exception caught at 1830-1831
@@ -2387,9 +2386,8 @@ class TestSearchExceptionPaths:
         assert result == []
 
     def test_search_library_songs_exception(self, mock_config_dir):
-        # No tokens → get_headers() raises → except Exception caught at 1913-1914
-        result = server._search_library_songs("test")
-        assert result == []
+        with pytest.raises(server.amp_api.SearchError, match="token not found"):
+            server._search_library_songs("test")
 
 
 class TestFindTrackIdContinue:

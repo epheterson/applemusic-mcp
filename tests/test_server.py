@@ -1068,7 +1068,7 @@ class TestSearchCatalogSongsHelper:
 
     @responses.activate
     def test_returns_empty_on_error(self, mock_config_dir, mock_developer_token, mock_user_token):
-        """Should return empty list on API error."""
+        """An API error raises with its status."""
         # Setup tokens
         dev_token_file = mock_config_dir / "developer_token.json"
         with open(dev_token_file, "w") as f:
@@ -1085,8 +1085,8 @@ class TestSearchCatalogSongsHelper:
             status=401,
         )
 
-        result = server._search_catalog_songs("test")
-        assert result == []
+        with pytest.raises(server.amp_api.SearchError, match="status 401"):
+            server._search_catalog_songs("test")
 
 
 class TestAddSongsToLibraryHelper:
@@ -4981,6 +4981,85 @@ class TestCatalogIdAddRespectsAutoAdd:
         attached = [json.loads(c.request.body) for c in rig.http.calls if c.request.body]
         assert attached == [{"data": [{"id": "i.mine", "type": "library-songs"}]}]
         assert search.call_count == 0
+
+    @pytest.mark.parametrize("macos, auto_add", [(True, False), (False, True), (False, False)])
+    @pytest.mark.parametrize("dry_run", [False, True], ids=["add", "preview"])
+    @pytest.mark.parametrize(
+        "failure, reason",
+        [
+            ({"status": 500}, "status 500"),
+            ({"body": requests.exceptions.ReadTimeout("ReadTimeout")}, "ReadTimeout"),
+        ],
+        ids=["server-error", "timeout"],
+    )
+    def test_failed_search_is_not_reported_as_a_missing_song(
+        self, failure, reason, dry_run, macos, auto_add, rig
+    ):
+        rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", macos)
+        rig.http.get(re.compile(r".*/me/library/search"), **failure)
+        rig.http.replace("GET", f"{server.BASE_URL}/catalog/us/search", **failure)
+        rig.http.get(f"{server.amp_api.AMP}/catalog/us/search", **failure)
+
+        result = server.playlist(
+            action="add",
+            playlist="p.test",
+            track="Hey Jude,Let It Be",
+            auto_add=auto_add,
+            dry_run=dry_run,
+        )
+
+        for name in ("Hey Jude", "Let It Be"):
+            assert re.search(f"{name}.*search failed: .*{reason}", result)
+        for claim in ("Could not find", "not found", "not in your library"):
+            assert claim not in result
+
+    def test_failed_library_search_still_tries_the_catalog(self, rig):
+        self._apple_says_owned(rig, "i.mine")
+        rig.http.get(f"{server.BASE_URL}/me/library/search", status=500)
+
+        result = server.playlist(
+            action="add", playlist="p.test", track="Gymnopédie No. 1,Hey Jude", auto_add=False
+        )
+
+        assert "Added 1 track(s)" in result
+        assert "Could not look up 'Hey Jude': library search failed: status 500" in result
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda: server.library(action="remove", track="Hey Jude"),
+            lambda: server.library(action="rate", rate_action="love", track="Hey Jude"),
+            lambda: server._playback_play(track="Hey Jude"),
+            lambda: server._queue_resolve_catalog_id("Hey Jude"),
+        ],
+        ids=["remove", "rate", "play", "queue"],
+    )
+    def test_failed_search_does_not_crash_the_other_tools(self, call, rig):
+        rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+        rig.asc.search_library.return_value = (True, [])
+        searches = re.compile(r".*/(me/library|catalog/us)/search")
+        rig.http.replace("GET", f"{server.BASE_URL}/catalog/us/search", status=500)
+        rig.http.get(searches, status=500)
+
+        call()
+
+        assert any(searches.match(c.request.url) for c in rig.http.calls)
+
+    @pytest.mark.parametrize("dry_run", [False, True], ids=["add", "preview"])
+    def test_rate_limit_stops_the_library_searches_off_macos(self, dry_run, rig):
+        rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+        search = rig.http.get(f"{server.amp_api.AMP}/me/library/search", status=429)
+
+        result = server.playlist(
+            action="add",
+            playlist="p.test",
+            track="Hey Jude,Let It Be",
+            auto_add=False,
+            dry_run=dry_run,
+        )
+
+        assert search.call_count == 1
+        assert "Stopped at Hey Jude" in result and "rate-limiting" in result
 
     def test_an_unowned_song_takes_one_lookup(self, rig):
         self._apple_says_owned(rig)
