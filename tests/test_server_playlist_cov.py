@@ -6273,10 +6273,33 @@ class TestPlaylistAddDryRun:
         assert "already in" in result
         assert "+ track 1234567890" in result
 
+    @pytest.mark.parametrize(
+        "track, allow_duplicates, added, skipped",
+        [
+            ("i.new", False, 1, 0),
+            ("i.owned", False, 0, 1),
+            ("i.new,i.new", False, 1, 1),
+            ("i.owned,i.new,i.new", True, 3, 0),
+        ],
+    )
+    def test_previews_library_ids(self, track, allow_duplicates, added, skipped, monkeypatch):
+        in_playlist = {"relationship_id": "i.owned", "catalog_id": "111", "name": "Yesterday"}
+        self._stub(monkeypatch, existing=[in_playlist])
+        result = server.playlist(
+            action="add",
+            playlist="My Playlist",
+            track=track,
+            dry_run=True,
+            allow_duplicates=allow_duplicates,
+        )
+        assert result.count("+ track i.") == added
+        assert result.count("~ track i.") == skipped
+        assert "Would fail" not in result
+
     def test_unmatchable_id_type_lands_in_would_fail(self, monkeypatch):
         self._stub(monkeypatch)
         result = server.playlist(
-            action="add", playlist="My Playlist", track="i.ABC123DEF", dry_run=True
+            action="add", playlist="My Playlist", track="ABC123DEF456", dry_run=True
         )
         assert "can't be name-matched" in result
 

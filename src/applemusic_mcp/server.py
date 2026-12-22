@@ -4560,8 +4560,9 @@ def _playlist_add_preview(
         current = amp_api.get_tracks(resolved.api_id)
         dup_known = current is not None  # [] is an empty playlist, None a failed read
         for t in current or []:
-            if t.get("catalog_id"):
-                existing_ids.add(str(t["catalog_id"]))
+            existing_ids.update(
+                str(t[key]) for key in ("catalog_id", "relationship_id") if t.get(key)
+            )
             if t.get("name"):
                 existing_names.add(t["name"].strip().lower())
 
@@ -4591,6 +4592,13 @@ def _playlist_add_preview(
                     would_skip.append(_not_in_library_msg(catalog_song))
                     continue
             would_add.append({"input": r.value, "id": r.value, "confidence": "id"})
+            continue
+        if r.input_type == InputType.LIBRARY_ID:
+            if not allow_duplicates and r.value in existing_ids:
+                would_skip.append(f"track {r.value} (already in {dest!r})")
+                continue
+            would_add.append({"input": r.value, "id": r.value, "confidence": "id"})
+            existing_ids.add(r.value)
             continue
         if r.input_type not in (InputType.NAME, InputType.JSON_OBJECT):
             problems.append(f"{r.raw or r.value}: {r.input_type.value} can't be name-matched")
