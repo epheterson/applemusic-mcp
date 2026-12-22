@@ -19,6 +19,10 @@ Adding songs by ID no longer touches your library unless you allow it. Thanks to
 - **A rate limit stops the batch** and names the ID it stopped at.
 - **Swapping a song** keeps the old one unless the new one is confirmed.
 - **Adding by playlist ID on macOS** stops when it can't check for duplicates, instead of adding anyway ([#96](https://github.com/epheterson/applemusic-mcp/issues/96)).
+- **Older songs work by ID.** IDs with 7 or 8 digits were searched for as titles.
+- **Adding by ID on macOS waits for Apple's sync** (about 30 seconds at most), keeps your order, and uses the version you picked, not another album's ([#95](https://github.com/epheterson/applemusic-mcp/issues/95), in part).
+- **A same-named song by another artist** is no longer called an exact match, and adding to your library by name won't take it.
+- **Playing a song** says so only once Music has switched to it, and a failed queue call explains how to use the Music app instead.
 - **The default test run** no longer deletes test-named playlists from your Music library; live runs (`TEST_API`, `TEST_UI`) still clean them up ([#98](https://github.com/epheterson/applemusic-mcp/issues/98)).
 
 ## [0.24.1] - 2026-12-10
