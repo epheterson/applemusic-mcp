@@ -357,6 +357,13 @@ class TestGetUserToken:
 
         assert auth.get_user_token() == "FAKETOKEN"
 
+    def test_a_blank_env_token_counts_as_unset(self, mock_config_dir, monkeypatch):
+        monkeypatch.setenv("APPLEMUSIC_USER_TOKEN", "\n")
+        assert not auth.has_user_token()
+
+        auth.save_user_token("FAKETOKEN")
+        assert auth.get_user_token() == "FAKETOKEN"
+
 
 class TestSaveUserToken:
     """Tests for save_user_token function."""
