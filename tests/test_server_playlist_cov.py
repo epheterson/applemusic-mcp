@@ -6507,10 +6507,15 @@ class TestDryRunFidelity:
             ("Yesterday,Yesterday", False),
             ("Yesterday,Yesterday", True),
             ("My Demo,My Demo", False),
+            ("1110000001,1110000002", False),
+            ("1110000002,Yesterday", False),
+            ("Yesterday,1110000002", False),
         ],
     )
     def test_song_listed_twice_is_added_once(self, track, auto_add, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+        owned = types.SimpleNamespace(library_id="i.a")
+        monkeypatch.setattr(server, "_look_up_catalog_song", lambda cid: (owned, ""))
         song = {"name": "Yesterday", "artistName": "The Beatles"}
         self._preview_stub(
             monkeypatch,
@@ -6524,6 +6529,18 @@ class TestDryRunFidelity:
             action="add", playlist="P", track=track, dry_run=True, auto_add=auto_add
         )
         assert "Would add (1)" in result
+        assert "Would skip (1)" in result
+
+    def test_skips_a_catalog_id_whose_library_copy_is_in_the_playlist(self, monkeypatch):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+        owned = types.SimpleNamespace(library_id="i.a")
+        monkeypatch.setattr(server, "_look_up_catalog_song", lambda cid: (owned, ""))
+        other_edition = {"relationship_id": "i.a", "catalog_id": "1110000002", "name": "Yesterday"}
+        self._preview_stub(monkeypatch, existing=[other_edition])
+        result = server.playlist(
+            action="add", playlist="P", track="1110000001", dry_run=True, auto_add=False
+        )
+        assert "Would add" not in result
         assert "Would skip (1)" in result
 
     def test_reports_truncation_instead_of_silently_capping(self, monkeypatch):

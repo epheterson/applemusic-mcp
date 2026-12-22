@@ -4570,8 +4570,9 @@ def _playlist_add_preview(
         current = amp_api.get_tracks(resolved.api_id)
         dup_known = current is not None  # [] is an empty playlist, None a failed read
         for t in current or []:
-            if t.get("catalog_id"):
-                existing_ids.add(str(t["catalog_id"]))
+            existing_ids.update(
+                str(t[key]) for key in ("catalog_id", "relationship_id") if t.get(key)
+            )
             if t.get("name"):
                 existing_names.add(t["name"].strip().lower())
 
@@ -4600,6 +4601,10 @@ def _playlist_add_preview(
                 if not catalog_song.library_id:
                     would_skip.append(_not_in_library_msg(catalog_song))
                     continue
+                if not allow_duplicates and catalog_song.library_id in existing_ids:
+                    would_skip.append(f"track {r.value} (already in {dest!r})")
+                    continue
+                existing_ids.add(catalog_song.library_id)
             would_add.append({"input": r.value, "id": r.value, "confidence": "id"})
             existing_ids.add(str(r.value))
             continue
@@ -4625,12 +4630,13 @@ def _playlist_add_preview(
                 continue
             name = libs[0].get("name", r.value)
             cid = libs[0].get("catalog_id") or libs[0].get("id", "")
+            song_ids = {str(libs[0][key]) for key in ("catalog_id", "id") if libs[0].get(key)}
             if not allow_duplicates and (
-                (cid and str(cid) in existing_ids) or name.strip().lower() in existing_names
+                song_ids & existing_ids or name.strip().lower() in existing_names
             ):
                 would_skip.append(f"{name} - {libs[0].get('artist', '')} (already in {dest!r})")
                 continue
-            existing_ids.add(str(cid))
+            existing_ids.update(song_ids)
             would_add.append(
                 {
                     "input": r.value,
