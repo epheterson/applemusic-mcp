@@ -4998,6 +4998,16 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert {song["id"] for song in attached["data"]} == {"i.mine", "i.jude"}
         assert "Could not find 'Let It Be'" in result
 
+    def test_rate_limit_stops_the_name_lookups(self, rig):
+        rig.http.get(f"{server.BASE_URL}/me/library/search", status=429)
+        search = rig.http.replace("GET", f"{server.BASE_URL}/catalog/us/search", status=429)
+
+        result = server.playlist(action="add", playlist="p.test", track="i.a,Hey Jude,Let It Be")
+
+        assert search.call_count == 1
+        assert "Stopped at Hey Jude" in result and "rate-limiting" in result
+        assert "Could not find" not in result
+
     def test_an_unowned_song_takes_one_lookup(self, rig):
         self._apple_says_owned(rig)
         search = rig.http.get(f"{server.BASE_URL}/me/library/search", json={"results": {}})

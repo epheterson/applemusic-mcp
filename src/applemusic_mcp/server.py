@@ -5179,6 +5179,9 @@ def _playlist_add(
             elif catalog_id:
                 ids_list.append(catalog_id)
                 steps.append(f"Found in catalog: {display}")
+            elif amp_api.throttled_recently():
+                steps.append(f"  Warning: {_throttled_at_msg(name)}")
+                break
             else:
                 steps.append(f"Could not find '{name}' in library or catalog")
 
