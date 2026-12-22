@@ -343,6 +343,27 @@ class TestGetUserToken:
 
         assert "Music user token not found" in str(exc_info.value)
 
+    @pytest.mark.parametrize("source", ["env", "saved"])
+    @pytest.mark.parametrize("damaged", ["FAKETOKEN\r\n", " FAKE\nTOKEN"])
+    def test_whitespace_in_the_token_is_dropped(
+        self, mock_config_dir, monkeypatch, source, damaged
+    ):
+        """requests refuses a header with a line break, and quotes the token in the error."""
+        if source == "env":
+            monkeypatch.setenv("APPLEMUSIC_USER_TOKEN", damaged)
+        else:
+            monkeypatch.delenv("APPLEMUSIC_USER_TOKEN", raising=False)
+            auth.save_user_token(damaged)
+
+        assert auth.get_user_token() == "FAKETOKEN"
+
+    def test_a_blank_env_token_counts_as_unset(self, mock_config_dir, monkeypatch):
+        monkeypatch.setenv("APPLEMUSIC_USER_TOKEN", "\n")
+        assert not auth.has_user_token()
+
+        auth.save_user_token("FAKETOKEN")
+        assert auth.get_user_token() == "FAKETOKEN"
+
 
 class TestSaveUserToken:
     """Tests for save_user_token function."""
