@@ -38,12 +38,13 @@ class TestAddByIdWaitsForSync:
         attached = []
 
         def find(name, artist="", album=""):
-            hit = any(clock.now >= at and album in alb for alb, at in local.get(name, []))
+            hit = any(clock.now >= at and album in ("", alb) for alb, at in local.get(name, []))
             return hit, name if hit else ""
 
-        def add(playlist, name, artist=None, album=None):
+        def add(playlist, name, artist=None, album=None, exact=False):
             for alb, at in local.get(name, []):
-                if clock.now >= at and (album or "") in alb:
+                same = album == alb if exact else (album or "") in alb
+                if clock.now >= at and same:
                     attached.append((name, alb))
                     return True, f"Added {name} ({alb}) by {artist} to {playlist}"
             return False, f"Track not found: {name}"
@@ -76,14 +77,33 @@ class TestAddByIdWaitsForSync:
         assert [n for n, _ in rig.attached] == ["Story", "Other"]
 
     def test_never_attaches_another_edition_while_waiting(self, rig):
-        rig.local["Story"].insert(0, ("Wrong Album", 0.0))
+        rig.local["Story"][:0] = [("Wrong Album", 0.0), ("Right Album (Deluxe)", 0.0)]
         self._add("1110000001")
         assert rig.attached == [("Story", "Right Album")]
 
+    def test_never_attaches_another_edition_when_the_sync_never_comes(self, rig):
+        rig.local["Story"] = [("Right Album (Deluxe)", 0.0)]
+        assert "Re-run" in self._add("1110000001")
+        assert rig.attached == []
+
+    @pytest.mark.parametrize("track", ["1110000001", "Story"])
+    def test_a_failed_duplicate_check_adds_nothing(self, track, rig):
+        server.asc.track_exists_in_playlist.side_effect = lambda *a: (False, "Music timed out")
+        result = self._add(track)
+        assert "check it for duplicates" in result and "Music timed out" in result
+        assert not server._add_landed(result)
+        assert rig.attached == []
+        assert not [c for c in rig.http.calls if c.request.method == "POST"]
+
     def test_one_wait_covers_the_whole_call(self, rig):
-        rig.local["Story"] = []
-        result = self._add("1110000001,2220000001")
-        assert "Story" in result and "Re-run" in result
+        third = {"name": "Third", "artistName": "Cy", "albumName": "C"}
+        rig.http.get(
+            f"{server.BASE_URL}/catalog/us/songs/3330000001",
+            json={"data": [_song("3330000001", third)]},
+        )
+        rig.local["Story"] = []  # neither new song ever syncs
+        result = self._add("1110000001,3330000001,2220000001")
+        assert result.count("Re-run") == 2
         assert rig.attached == [("Other", "B Sides")]
         assert rig.clock.now < server._SYNC_POLL_BUDGET_S + 10
 
@@ -100,13 +120,14 @@ class TestAddByIdWaitsForSync:
         assert rig.attached == [("Other", "B Sides")]
 
 
-def test_add_prefers_the_exact_title_on_the_named_album(monkeypatch):
+def test_exact_lookups_never_match_part_of_a_title_or_album(monkeypatch):
     seen = []
     monkeypatch.setattr(applescript, "run_applescript", lambda s: seen.append(s) or (True, "Added"))
-    applescript.add_track_to_playlist("P", "Story", "Ann", "Right Album")
-    script = seen[0]
-    exact = script.index('name is "Story" and artist is "Ann" and album is "Right Album"')
-    assert exact < script.index('name contains "Story"')
+    applescript.add_track_to_playlist("P", "Story", "Ann", "Right Album", exact=True)
+    applescript.find_library_track("Story", "Ann", "Right Album")
+    for script in seen:
+        assert 'name is "Story"' in script and 'album is "Right Album"' in script
+        assert 'name contains "Story"' not in script and "album contains" not in script
 
 
 class TestWrongArtistIsNotExact:
@@ -173,6 +194,7 @@ class TestPlayerMessages:
 def test_ids_from_the_early_store_are_ids_not_titles(song_id):
     [r] = server._resolve_track(song_id)
     assert r.input_type == server.InputType.CATALOG_ID
+    assert server._is_catalog_id(song_id)
 
 
 @pytest.mark.parametrize("title", ["505", "1979", "24601"])

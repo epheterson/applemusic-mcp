@@ -2115,7 +2115,11 @@ def track_exists_in_playlist(
 
 
 def add_track_to_playlist(
-    playlist_name: str, track_name: str, artist: Optional[str] = None, album: Optional[str] = None
+    playlist_name: str,
+    track_name: str,
+    artist: Optional[str] = None,
+    album: Optional[str] = None,
+    exact: bool = False,
 ) -> tuple[bool, str]:
     """Add a track from library to a playlist.
 
@@ -2124,6 +2128,7 @@ def add_track_to_playlist(
         track_name: Name of the track to add (partial match supported)
         artist: Optional artist name to disambiguate (prefers exact match, falls back to contains)
         album: Optional album name to disambiguate (partial match supported)
+        exact: Match the whole title and album, so "Story" can't pick "Story (Reprise)"
 
     Returns:
         Tuple of (success, message or error)
@@ -2133,14 +2138,15 @@ def add_track_to_playlist(
 
     # Primary query uses `artist is` (exact); fallback (when artist is given)
     # relaxes to `artist contains` so partial matches still resolve.
-    name_clause = _name_contains_clause(track_name)
+    name_clause = f'name is "{safe_track}"' if exact else _name_contains_clause(track_name)
+    album_op = "is" if exact else "contains"
     conditions = [name_clause]
     if artist:
         safe_artist = _escape_for_applescript(artist)
         conditions.append(f'artist is "{safe_artist}"')
     if album:
         safe_album = _escape_for_applescript(album)
-        conditions.append(f'album contains "{safe_album}"')
+        conditions.append(f'album {album_op} "{safe_album}"')
 
     track_query = f'first track of library playlist 1 whose {" and ".join(conditions)}'
 
@@ -2148,23 +2154,10 @@ def add_track_to_playlist(
     if artist:
         fallback_conditions = [name_clause, f'artist contains "{safe_artist}"']
         if album:
-            fallback_conditions.append(f'album contains "{safe_album}"')
+            fallback_conditions.append(f'album {album_op} "{safe_album}"')
         fallback_query = (
             f'first track of library playlist 1 whose {" and ".join(fallback_conditions)}'
         )
-
-    if artist and album:
-        # "Story" also matches "Story (Reprise)" on the same album, so try the exact
-        # title there before the looser queries.
-        exact_query = (
-            f'first track of library playlist 1 whose name is "{safe_track}" '
-            f'and artist is "{safe_artist}" and album is "{safe_album}"'
-        )
-        track_query = f"""missing value
-            try
-                set targetTrack to {exact_query}
-            end try
-            if targetTrack is missing value then set targetTrack to {track_query}"""
 
     if fallback_query:
         script = f"""
@@ -2509,16 +2502,20 @@ def find_library_track(name: str, artist: str = "", album: str = "") -> tuple[bo
     query, so it finds a track the instant it lands in the library — without
     waiting for the index to update after a UI add. Used to verify add-to-library
     succeeded. Apostrophe/quote-robust via :func:`_name_contains_clause`.
+    With ``album`` it looks for that one edition: whole title and album.
 
     Returns (True, "name|||artist") on a match, else (False, "").
     """
     if not name.strip():
         return False, ""
     cond = _name_contains_clause(name)
+    if album:
+        cond = (
+            f'name is "{_escape_for_applescript(name)}" '
+            f'and album is "{_escape_for_applescript(album)}"'
+        )
     if artist:
         cond = f'{cond} and artist contains "{_escape_for_applescript(artist)}"'
-    if album:
-        cond = f'{cond} and album contains "{_escape_for_applescript(album)}"'
     ok, out = run_applescript(
         f"""
     tell application "Music"

@@ -45,7 +45,8 @@ fi
 # exists to avoid. Require that the core playback paths actually PASSED.
 for t in test_native_play_album_clicks_play_button \
          test_native_play_specific_track_double_clicks_row \
-         test_native_play_library_track; do
+         test_native_play_library_track \
+         test_add_by_id_syncs_in_order_and_plays; do
   # Herestring, not a pipe: under `set -o pipefail`, grep -q exits on match and
   # echo takes SIGPIPE, so the pipeline returns 141 and a PASS reads as a fail.
   if ! grep -q "$t PASSED" <<<"$out"; then

@@ -1437,6 +1437,13 @@ _THROTTLED_REASON = (
 _SESSION_THROTTLED_MSG = f"Error: {_THROTTLED_REASON}"
 
 
+def _unchecked_msg(name: str, reason: object) -> str:
+    return (
+        f"Not added: {name}. Couldn't check it for duplicates ({reason}). Try again, or pass "
+        "allow_duplicates=True to add it anyway."
+    )
+
+
 def _throttled_at_msg(track_id: str) -> str:
     return (
         f"Stopped at {track_id}: it and anything still waiting after it were not added "
@@ -3309,15 +3316,17 @@ def _attach_edition(
 ) -> tuple[bool, str, str]:
     """Attach the library copy from this album. Returns (success, message, note).
 
-    A copy the user already owned may sit under an edited album name, so it falls
+    A copy the user already owned may have an edited title or album, so it falls
     back to title and artist and the note says which album was used. A song added a
     moment ago doesn't: the fallback would attach another edition instead (#95)."""
-    extra = {"album": album} if album else {}
-    ok, result = asc.add_track_to_playlist(playlist_name, name, artist or None, **extra)
-    if ok or just_added or not album or "Track not found" not in result:
-        return ok, result, ""
+    if album:
+        ok, result = asc.add_track_to_playlist(
+            playlist_name, name, artist or None, album, exact=True
+        )
+        if ok or just_added or "Track not found" not in result:
+            return ok, result, ""
     ok, result = asc.add_track_to_playlist(playlist_name, name, artist or None)
-    return ok, result, f" [listed under another album in Music.app: {result}]" if ok else ""
+    return ok, result, f" [no exact match in Music.app, used: {result}]" if ok and album else ""
 
 
 def _auto_search_and_add_to_playlist(
@@ -4895,7 +4904,10 @@ def _playlist_add(
                 success, exists = asc.track_exists_in_playlist(
                     resolved.applescript_name, name, track_artist or None
                 )
-                if success and exists:
+                if not success:
+                    errors.append(_unchecked_msg(name, exists))
+                    continue
+                if exists:
                     steps.append(f"Skipped duplicate: {name}")
                     continue
 
@@ -5037,8 +5049,11 @@ def _playlist_add(
                     success, exists = asc.track_exists_in_playlist(
                         resolved.applescript_name, name, artist_name or None
                     )
+                    if not success:
+                        errors.append(_unchecked_msg(name, exists))
+                        continue
                     asked_twice = any((name, artist_name) == t[:2] for t in to_attach)
-                    if (success and exists) or asked_twice:
+                    if exists or asked_twice:
                         steps.append(f"Skipped duplicate: {name}")
                         continue
 

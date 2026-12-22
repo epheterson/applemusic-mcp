@@ -53,7 +53,7 @@ def muted(monkeypatch):
     try:
         yield
     finally:
-        _tell("stop")
+        asc.run_applescript('tell application "Music" to stop')
         _tell(f"set sound volume to {before}")
 
 
@@ -61,7 +61,7 @@ def _owned_song() -> server._CatalogSong:
     page = server.requests.get(
         f"{server.BASE_URL}/me/library/songs",
         headers=server.get_headers(),
-        params={"limit": 10},
+        params={"limit": 100},
         timeout=server.REQUEST_TIMEOUT,
     )
     for row in page.json().get("data", []):
@@ -98,7 +98,8 @@ def test_add_by_id_syncs_in_order_and_plays(muted):
         assert ok and said.startswith("Now playing"), said
         assert _tell("get name of current track") in said
     finally:
-        _tell("stop")
+        # Nothing here may raise, or the added song would be left behind.
+        asc.run_applescript('tell application "Music" to stop')
         asc.delete_playlist_by_id(playlist_id)
         # Apple can take a moment to list a song that was just added.
         for _ in range(10):
