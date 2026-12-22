@@ -4,10 +4,8 @@
 # deep-link playback via CoreGraphics, UI catalog search, transport controls).
 #
 # These paths are version-fragile and CANNOT be validated by GitHub CI (no
-# Music.app, no display, no Accessibility). Run this on EVERY Mac/Music version
-# we support BEFORE any release that touches UI-automation logic:
-#   * the iMac  (macOS 15 / Music 1.5)
-#   * the mini  (macOS 26 / Music 26)
+# Music.app, no display, no Accessibility). Run this on one Mac for each macOS
+# version in use BEFORE any release that touches UI-automation logic.
 #
 # Requirements on the machine you run it on:
 #   * signed into Apple Music with an active subscription
@@ -60,4 +58,4 @@ done
 
 echo
 echo "✅ Native UI-automation paths validated on this Mac/Music version."
-echo "   Remember to run this on BOTH the iMac and the mini before release."
+echo "   Run it on one Mac per macOS version in use before release."
