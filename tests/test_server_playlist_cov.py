@@ -6276,10 +6276,10 @@ class TestPlaylistAddDryRun:
     @pytest.mark.parametrize(
         "track, allow_duplicates, added, skipped",
         [
-            ("i.new", False, 1, 0),
-            ("i.owned", False, 0, 1),
-            ("i.new,i.new", False, 1, 1),
-            ("i.owned,i.new,i.new", True, 3, 0),
+            ("i.new", False, ["i.new"], []),
+            ("i.owned", False, [], ["i.owned"]),
+            ("i.new,i.new", False, ["i.new"], ["i.new"]),
+            ("i.owned,i.new,i.new", True, ["i.owned", "i.new", "i.new"], []),
         ],
     )
     def test_previews_library_ids(self, track, allow_duplicates, added, skipped, monkeypatch):
@@ -6292,8 +6292,9 @@ class TestPlaylistAddDryRun:
             dry_run=True,
             allow_duplicates=allow_duplicates,
         )
-        assert result.count("+ track i.") == added
-        assert result.count("~ track i.") == skipped
+        lines = [line.split() for line in result.splitlines()]
+        assert [words[2] for words in lines if words[:2] == ["+", "track"]] == added
+        assert [words[2] for words in lines if words[:2] == ["~", "track"]] == skipped
         assert "Would fail" not in result
 
     def test_unmatchable_id_type_lands_in_would_fail(self, monkeypatch):
