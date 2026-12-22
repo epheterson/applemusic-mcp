@@ -9,12 +9,15 @@ import responses
 
 from applemusic_mcp import applescript, safari_player, server
 
+from .fake_music_app import track
+
 STORY = {"name": "Story", "artistName": "Ann", "albumName": "Right Album"}
 OTHER = {"name": "Other", "artistName": "Bob", "albumName": "B Sides"}
 
 
-def _song(sid, attrs, library_id=""):
-    data = [{"id": library_id, "type": "library-songs"}] if library_id else []
+def _song(sid, attrs, library_id="", library_attrs=None):
+    copy = {"id": library_id, "type": "library-songs", "attributes": library_attrs or attrs}
+    data = [copy] if library_id else []
     return {"id": sid, "attributes": attrs, "relationships": {"library": {"data": data}}}
 
 
@@ -37,17 +40,14 @@ class TestAddByIdWaitsForSync:
         local = {"Story": [("Right Album", 8.0)], "Other": [("B Sides", 0.0)]}
         attached = []
 
-        def find(name, artist="", album=""):
-            hit = any(clock.now >= at and album in ("", alb) for alb, at in local.get(name, []))
-            return hit, name if hit else ""
+        def find(name, artist="", playlist=None):
+            in_library = [(name, alb) for alb, at in local.get(name, []) if clock.now >= at]
+            albums = [alb for n, alb in (attached if playlist else in_library) if n == name]
+            return True, [track(name, artist, alb) | {"id": f"{name}|{alb}"} for alb in albums]
 
-        def add(playlist, name, artist=None, album=None, exact=False):
-            for alb, at in local.get(name, []):
-                same = album == alb if exact else (album or "") in alb
-                if clock.now >= at and same:
-                    attached.append((name, alb))
-                    return True, f"Added {name} ({alb}) by {artist} to {playlist}"
-            return False, f"Track not found: {name}"
+        def add(playlist, name, track_id):
+            attached.append(tuple(track_id.split("|")))
+            return True, f"Added {name}"
 
         asc = MagicMock()
         asc.get_playlist_names.return_value = (True, ["Test"])
@@ -55,7 +55,7 @@ class TestAddByIdWaitsForSync:
             True,
             any(n == name for name, _ in attached),
         )
-        asc.find_library_track.side_effect = find
+        asc.find_tracks.side_effect = find
         asc.add_track_to_playlist.side_effect = add
         asc.update_cloud_library.return_value = (True, "")
         monkeypatch.setattr(server, "asc", asc)
@@ -65,6 +65,7 @@ class TestAddByIdWaitsForSync:
             http.get(f"{songs}/1110000001", json={"data": [_song("1110000001", STORY)]})
             http.get(f"{songs}/2220000001", json={"data": [_song("2220000001", OTHER, "i.2220000001")]})
             http.get(re.compile(r"https://[^/]+/v1/me/library/playlists"), json={"data": []})
+            http.get(f"{server.BASE_URL}/me/library/search", json={"results": {}})
             http.post(f"{server.BASE_URL}/me/library", status=202)
             yield types.SimpleNamespace(local=local, attached=attached, clock=clock, http=http)
 
@@ -89,6 +90,9 @@ class TestAddByIdWaitsForSync:
     @pytest.mark.parametrize("track", ["1110000001", "Story"])
     def test_a_failed_duplicate_check_adds_nothing(self, track, rig):
         server.asc.track_exists_in_playlist.side_effect = lambda *a: (False, "Music timed out")
+        server.asc.find_tracks.side_effect = lambda name, artist, playlist=None: (
+            (False, "Music timed out") if playlist else (True, [])
+        )
         result = self._add(track)
         assert "check it for duplicates" in result and "Music timed out" in result
         assert not server._add_landed(result)
@@ -107,27 +111,25 @@ class TestAddByIdWaitsForSync:
         assert rig.attached == [("Other", "B Sides")]
         assert rig.clock.now < server._SYNC_POLL_BUDGET_S + 10
 
-    def test_owned_song_under_another_album_name_is_attached_and_reported(self, rig):
-        rig.local["Other"] = [("Retitled", 0.0)]
+    def test_owned_song_the_user_retagged_is_found_by_its_new_tags(self, rig):
+        rig.http.replace(
+            "GET",
+            f"{server.BASE_URL}/catalog/us/songs/2220000001",
+            json={
+                "data": [
+                    _song("2220000001", OTHER, "i.2", {**OTHER, "albumName": "Retitled"}),
+                ]
+            },
+        )
+        rig.local["Other"] = [("B Sides", 0.0), ("Retitled", 0.0)]
         result = self._add("2220000001")
         assert rig.attached == [("Other", "Retitled")]
         assert "Added 1 track(s)" in result
-        assert "Retitled" in result
         assert server._add_landed(result)  # a swap must read this as added
 
     def test_same_id_twice_is_added_once(self, rig):
         self._add("2220000001,2220000001")
         assert rig.attached == [("Other", "B Sides")]
-
-
-def test_exact_lookups_never_match_part_of_a_title_or_album(monkeypatch):
-    seen = []
-    monkeypatch.setattr(applescript, "run_applescript", lambda s: seen.append(s) or (True, "Added"))
-    applescript.add_track_to_playlist("P", "Story", "Ann", "Right Album", exact=True)
-    applescript.find_library_track("Story", "Ann", "Right Album")
-    for script in seen:
-        assert 'name is "Story"' in script and 'album is "Right Album"' in script
-        assert 'name contains "Story"' not in script and "album contains" not in script
 
 
 class TestWrongArtistIsNotExact:

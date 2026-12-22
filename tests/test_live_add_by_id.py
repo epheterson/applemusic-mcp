@@ -90,10 +90,10 @@ def test_add_by_id_syncs_in_order_and_plays(muted):
         ok, rows = asc.get_playlist_tracks(playlist)
         assert ok, rows
         print([(r["name"], r["album"]) for r in rows])
-        assert [r["name"] for r in rows] == [new.name, owned.name]
-        assert rows[0]["album"] == new.album
+        assert [r["name"] for r in rows] == [new.edition.name, owned.edition.name]
+        assert rows[0]["album"] == new.edition.album
 
-        ok, said = asc.play_track(owned.name, owned.artist)
+        ok, said = asc.play_track(owned.edition.name, owned.edition.artist)
         print(said, "| volume", _tell("get sound volume"))
         assert ok and said.startswith("Now playing"), said
         assert _tell("get name of current track") in said

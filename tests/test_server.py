@@ -14,6 +14,8 @@ from urllib3.exceptions import MaxRetryError, ProtocolError
 
 from applemusic_mcp import server
 
+from .fake_music_app import FakeMusicApp, track
+
 
 def _empty_amp_playlist_reads():
     """The API add/remove read the playlist's tracks first; answer those reads
@@ -2987,13 +2989,8 @@ class TestAlbumDisambiguation:
             True,
             [{"name": "My Playlist", "id": "abc123", "count": 10}],
         )
-        # First call: duplicate-check pre-add → False (not a duplicate, proceed).
-        # Subsequent calls: post-add verification → True (track now in playlist).
-        # The post-add verify was added so AppleScript false-positive successes
-        # (silent `duplicate` no-op when library sync hasn't propagated) get
-        # caught instead of returned to the user as success.
-        mock_asc.track_exists_in_playlist.side_effect = [(True, False)] + [(True, True)] * 10
-        mock_asc.add_track_to_playlist.return_value = (True, "Added Hot Potato by The Wiggles")
+        music = FakeMusicApp([track("Hot Potato", "The Wiggles")]).install(monkeypatch, mock_asc)
+        monkeypatch.setattr(server.time, "sleep", lambda _: None)
         monkeypatch.setattr(server, "asc", mock_asc)
         mock_asc.get_playlist_names.return_value = (
             True,
@@ -3015,6 +3012,12 @@ class TestAlbumDisambiguation:
             status=200,
         )
 
+        responses.add(
+            responses.GET,
+            "https://api.music.apple.com/v1/me/library/search",
+            json={"results": {}},
+        )
+
         result = server._playlist_add(
             playlist="My Playlist",
             track="i.abc123",
@@ -3023,7 +3026,7 @@ class TestAlbumDisambiguation:
         # Should NOT get "Cannot edit this playlist" error
         assert "Cannot edit" not in result
         # AppleScript should have been used
-        mock_asc.add_track_to_playlist.assert_called_once()
+        assert len(music.playlist) == 1
 
     def _setup_tokens(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Helper to setup authentication tokens."""
@@ -4669,8 +4672,7 @@ class TestPlaylistAddIdsRequireToken:
 
         mock_asc = MagicMock()
         mock_asc.get_playlist_names.return_value = (True, ["Test"])
-        mock_asc.track_exists_in_playlist.return_value = (True, False)
-        mock_asc.add_track_to_playlist.return_value = (True, "ok")
+        FakeMusicApp([], syncing=[track("Song", "Artist")]).install(monkeypatch, mock_asc)
         monkeypatch.setattr(server, "asc", mock_asc)
 
         responses.add(responses.POST, f"{server.BASE_URL}/me/library", status=202)
@@ -4720,6 +4722,13 @@ class TestPlaylistAddIdsRequireToken:
 
 class TestCatalogIdAddRespectsAutoAdd:
     SONG = {"name": "Gymnopédie No. 1", "artistName": "Philippe Entremont"}
+    EDITION = {
+        **SONG,
+        "albumName": "Satie",
+        "discNumber": 1,
+        "trackNumber": 2,
+        "durationInMillis": 180_400,
+    }
 
     @pytest.fixture
     def rig(self, mock_config_dir, monkeypatch):
@@ -4733,12 +4742,11 @@ class TestCatalogIdAddRespectsAutoAdd:
 
         mock_asc = MagicMock()
         mock_asc.get_playlist_names.return_value = (True, ["Test"])
-        mock_asc.track_exists_in_playlist.return_value = (True, False)
-        mock_asc.add_track_to_playlist.return_value = (False, "Track not found: Gymnopédie No. 1")
+        FakeMusicApp([]).install(monkeypatch, mock_asc)
         monkeypatch.setattr(server, "asc", mock_asc)
 
         with responses.RequestsMock(assert_all_requests_are_fired=False) as http:
-            song = {"id": "1095574708", "attributes": self.SONG}
+            song = {"id": "1095574708", "attributes": self.EDITION}
             playlist_tracks = re.compile(r"https://[^/]+/v1/me/library/playlists/p\.test/tracks")
             http.get(
                 f"{server.BASE_URL}/catalog/us/search",
@@ -4752,13 +4760,19 @@ class TestCatalogIdAddRespectsAutoAdd:
             http.get(re.compile(r"https://[^/]+/v1/me/library/playlists(\?|$)"), json={"data": []})
             http.post(f"{server.BASE_URL}/me/library", status=202)
             http.post(playlist_tracks, status=204)
-            yield types.SimpleNamespace(asc=mock_asc, http=http, monkeypatch=monkeypatch)
+            yield types.SimpleNamespace(
+                asc=mock_asc, http=http, monkeypatch=monkeypatch, playlist_tracks=playlist_tracks
+            )
 
     def _library_has(self, rig, catalog_id, **page):
         """The library search finds one song of this title, with this catalog ID."""
         song = {
             "id": f"i.{catalog_id}",
-            "attributes": {**self.SONG, "playParams": {"catalogId": catalog_id}},
+            "attributes": {
+                **self.EDITION,
+                "albumName": "Satie" if catalog_id == "1095574708" else "Another Album",
+                "playParams": {"catalogId": catalog_id},
+            },
         }
         rig.http.get(
             f"{server.BASE_URL}/me/library/search",
@@ -4782,12 +4796,13 @@ class TestCatalogIdAddRespectsAutoAdd:
     def test_auto_add_off_leaves_the_library_alone(self, add, macos, rig):
         rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", macos)
         self._library_has(rig, "999999999")  # another edition
-        rig.asc.track_exists_in_playlist.return_value = (True, True)
+        owned = track("Gymnopédie No. 1", "Philippe Entremont", "Another Edition")
+        music = FakeMusicApp([owned]).install(rig.monkeypatch, rig.asc)
 
         result = server.playlist(action="add", auto_add=False, **add)
 
         assert self._writes(rig) == []
-        assert not rig.asc.add_track_to_playlist.called
+        assert music.playlist == []
         assert "not in your library" in result
         assert "Would add" not in result
 
@@ -4796,7 +4811,7 @@ class TestCatalogIdAddRespectsAutoAdd:
     )
     def test_auto_add_off_adds_a_song_already_in_the_library(self, playlist, macos, rig):
         rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", macos)
-        rig.asc.add_track_to_playlist.return_value = (True, "ok")
+        FakeMusicApp([self.IN_MUSIC_APP]).install(rig.monkeypatch, rig.asc)
         self._library_has(rig, "999999999", next="/v1/me/library/search?offset=25")
         self._library_has(rig, "1095574708")
 
@@ -4811,6 +4826,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert attached == ([{"data": [song]}] if playlist == "p.test" else [])
 
     def test_library_add_is_reported_when_the_playlist_add_fails(self, rig):
+        rig.monkeypatch.setattr(server, "_SYNC_POLL_BUDGET_S", 0)
         self._library_has(rig, "999999999")
         rig.http.get(
             f"{server.BASE_URL}/me/library/songs/i.slow", body=requests.exceptions.ReadTimeout()
@@ -4821,7 +4837,6 @@ class TestCatalogIdAddRespectsAutoAdd:
         )
 
         assert len(self._writes(rig)) == 1
-        assert rig.asc.add_track_to_playlist.called
         assert "not in Music.app on this Mac yet" in result
         assert "Added to your library" in result
         assert "ADD TO LIBRARY: 1 track(s)" in server.config(action="audit-log")
@@ -4896,6 +4911,385 @@ class TestCatalogIdAddRespectsAutoAdd:
         attached = [json.loads(c.request.body) for c in rig.http.calls if c.request.body]
         assert attached == [{"data": [{"id": "i.1095574708", "type": "library-songs"}]}]
 
+    IN_MUSIC_APP = track("Gymnopédie No. 1", "Philippe Entremont", "Satie", 1, 2, 181_000)
+
+    def _library_has_editions(self, rig, *catalog_ids):
+        """The library holds these IDs, all with the requested edition's details."""
+        songs = [
+            {
+                "id": f"i.{catalog_id}",
+                "attributes": {**self.EDITION, "playParams": {"catalogId": catalog_id}},
+            }
+            for catalog_id in catalog_ids
+        ]
+        rig.http.get(
+            f"{server.BASE_URL}/me/library/search",
+            json={"results": {"library-songs": {"data": songs}}},
+        )
+        for song in songs:
+            rig.http.get(f"{server.BASE_URL}/me/library/songs/{song['id']}", json={"data": [song]})
+
+    @pytest.mark.parametrize("requested", ["1095574708", "i.1095574708"])
+    @pytest.mark.parametrize(
+        "other",
+        [
+            track("Gymnopédie No. 1 (Live)", "Philippe Entremont", "Satie", 1, 2, 181_000),
+            track("Gymnopédie No. 1", "Philippe Entremont", "Piano Hits", 1, 2, 181_000),
+            track("Gymnopédie No. 1", "Philippe Entremont", "Satie", 2, 2, 181_000),
+            track("Gymnopédie No. 1", "Philippe Entremont", "Satie", 1, 9, 181_000),
+            track("Gymnopédie No. 1", "Philippe Entremont", "Satie", 1, 2, 240_000),
+            track("Gymnopédie No. 1", "Philippe Entremont & Friends", "Satie", 1, 2, 181_000),
+            track("Gymnopédie No. 1", "Philippe Entremont", milliseconds=181_000),
+        ],
+        ids=["title", "album", "disc", "track-number", "length", "artist", "untagged"],
+    )
+    def test_an_id_attaches_its_own_edition(self, other, requested, rig):
+        self._library_has_editions(rig, "1095574708")
+        music = FakeMusicApp([other, self.IN_MUSIC_APP], playlist=[other])
+        music.install(rig.monkeypatch, rig.asc)
+
+        result = server.playlist(action="add", playlist="Test", track=requested, auto_add=False)
+        again = server.playlist(action="add", playlist="Test", track=requested, auto_add=False)
+
+        assert "Added 1 track(s)" in result
+        assert "Skipped duplicate" in again
+        assert music.playlist == [other, self.IN_MUSIC_APP]
+
+    @pytest.mark.parametrize(
+        "library",
+        [
+            [track("Gymnopédie No. 1 (Live)", "Philippe Entremont")],
+            [track("Gymnopédie No. 1", "Philippe Entremont", milliseconds=181_000)],
+        ],
+        ids=["another-title", "untagged"],
+    )
+    def test_an_edition_missing_from_music_app_is_not_substituted(self, library, rig):
+        self._library_has_editions(rig, "1095574708")
+        music = FakeMusicApp(library).install(rig.monkeypatch, rig.asc)
+
+        result = server.playlist(action="add", playlist="Test", track="1095574708", auto_add=False)
+
+        assert "not in Music.app" in result
+        assert music.playlist == []
+
+    CLEAN = IN_MUSIC_APP
+    EXPLICIT = {**IN_MUSIC_APP, "id": "E"}
+
+    @pytest.mark.parametrize(
+        "requested, in_library, in_music_app",
+        [
+            ("1095574708", ["1095574708"], [CLEAN, EXPLICIT]),
+            ("1095574708", ["999999999", "1095574708"], [CLEAN]),
+            ("i.1095574708", ["999999999", "1095574708"], [CLEAN]),
+            ("1095574708", ["999999999"], [CLEAN]),
+            ("1095574708", ["999999999"], []),
+        ],
+        ids=["both", "unsynced", "unsynced-library-id", "unowned", "neither-synced"],
+    )
+    @pytest.mark.parametrize("already_there", [[], [CLEAN]])
+    def test_editions_that_look_the_same_are_refused_before_any_write(
+        self, already_there, requested, in_library, in_music_app, rig
+    ):
+        """A clean and an explicit version can share every detail Music.app shows."""
+        self._library_has_editions(rig, *in_library)
+        music = FakeMusicApp(in_music_app, playlist=already_there)
+        music.install(rig.monkeypatch, rig.asc)
+
+        result = server.playlist(action="add", playlist="Test", track=requested, auto_add=True)
+
+        assert "looks the same" in result
+        assert music.playlist == already_there
+        assert self._writes(rig) == []
+
+    def test_a_lookalike_the_library_search_misses_is_still_refused(self, rig):
+        self._apple_says_owned(rig)
+        rig.http.get(f"{server.BASE_URL}/me/library/search", json={"results": {}})
+        music = FakeMusicApp([self.CLEAN]).install(rig.monkeypatch, rig.asc)
+
+        result = server.playlist(action="add", playlist="Test", track="1095574708", auto_add=True)
+
+        assert "looks the same" in result
+        assert music.playlist == [] and self._writes(rig) == []
+
+    def test_lookalikes_added_in_one_call_are_not_mixed_up(self, rig):
+        """Neither is in the library yet, so only the request shows there are two."""
+        song = {"attributes": self.EDITION, "relationships": {"library": {"data": []}}}
+        for catalog_id in ("1095574708", "1095574709"):
+            url = f"{server.BASE_URL}/catalog/us/songs/{catalog_id}"
+            rig.http.upsert("GET", url, json={"data": [song]})
+        rig.http.get(f"{server.BASE_URL}/me/library/search", json={"results": {}})
+        FakeMusicApp([], syncing=[self.CLEAN]).install(rig.monkeypatch, rig.asc)
+
+        result = server.playlist(
+            action="add", playlist="Test", track="1095574708,1095574709", auto_add=True
+        )
+
+        assert "Added 1 track(s), 1 failed" in result and "looks the same" in result
+        assert len(self._writes(rig)) == 1
+
+    @pytest.mark.parametrize(
+        "found, reason",
+        [((True, [CLEAN, EXPLICIT]), "looks the same"), ((False, "Not authorized"), "authorized")],
+    )
+    def test_dry_run_shows_why_an_id_would_be_refused(self, found, reason, rig):
+        self._library_has_editions(rig, "1095574708")
+        rig.monkeypatch.setattr(rig.asc, "find_tracks", lambda *a, **k: found)
+
+        result = server.playlist(
+            action="add", playlist="Test", track="1095574708", auto_add=True, dry_run=True
+        )
+
+        assert reason in result.split("Would fail")[1]
+        assert "Would add" not in result
+
+    def test_retagged_editions_that_look_the_same_are_refused(self, rig):
+        """The library shows the user's own album name, and the catalog shows Apple's."""
+        self._library_has_editions(rig, "999999999", "1095574708")
+        original = {"id": "1095574708", "attributes": {**self.EDITION, "albumName": "Original"}}
+        rig.http.replace(
+            "GET", f"{server.BASE_URL}/catalog/us/songs/1095574708", json={"data": [original]}
+        )
+        music = FakeMusicApp([self.CLEAN]).install(rig.monkeypatch, rig.asc)
+
+        result = server.playlist(action="add", playlist="Test", track="1095574708", auto_add=False)
+
+        assert "looks the same" in result
+        assert music.playlist == []
+
+    LIVE = track("Gymnopédie No. 1 (Live)", "Philippe Entremont")
+    OTHER_ALBUM = {
+        **track("Gymnopédie No. 1", "Philippe Entremont", "Piano Hits"),
+        "id": "00000000000000AB",
+    }
+    OTHER_SONG = track("Clair de lune", "Philippe Entremont")
+
+    @pytest.mark.parametrize(
+        "before, replace",
+        [
+            ([LIVE], "Gymnopédie No. 1"),
+            ([OTHER_ALBUM], "Gymnopédie No. 1"),
+            ([LIVE, OTHER_ALBUM], "Gymnopédie No. 1 (Live), Gymnopédie No. 1"),
+            ([OTHER_ALBUM], "00000000000000AB"),
+            ([{**LIVE, "id": "1234567890123456"}], "Gymnopédie No. 1 (Live)"),
+        ],
+        ids=["live", "other-album", "both", "persistent-id", "all-digit-id"],
+    )
+    @pytest.mark.parametrize("requested", ["1095574708", "i.1095574708"])
+    def test_swap_removes_the_old_track_whatever_the_new_one_is_called(
+        self, requested, before, replace, rig
+    ):
+        self._library_has_editions(rig, "1095574708")
+        music = FakeMusicApp([self.IN_MUSIC_APP], playlist=before)
+        music.install(rig.monkeypatch, rig.asc)
+
+        result = server.playlist(action="add", playlist="Test", track=requested, replace=replace)
+
+        assert "Swapped" in result
+        assert music.playlist == [self.IN_MUSIC_APP]
+
+    @pytest.mark.parametrize(
+        "before, replace",
+        [
+            ([OTHER_SONG], "Gymnopédie No. 1, Clair de lune"),
+            ([OTHER_SONG], "Gymnopédie"),
+            ([OTHER_ALBUM, {**OTHER_ALBUM, "id": "2"}], "Gymnopédie No. 1"),
+            ([LIVE], "1095574708"),
+        ],
+        ids=["one-missing", "only-the-new-track-matches", "ambiguous", "id-of-another-edition"],
+    )
+    def test_swap_changes_nothing_when_the_old_track_is_unclear(self, before, replace, rig):
+        self._library_has_editions(rig, "1095574708")
+        music = FakeMusicApp([self.IN_MUSIC_APP], playlist=before)
+        music.install(rig.monkeypatch, rig.asc)
+
+        swap = {"action": "add", "playlist": "Test", "track": "1095574708", "replace": replace}
+        preview = server.playlist(**swap, dry_run=True)
+        result = server.playlist(**swap)
+
+        assert "Would not start the swap" in preview
+        assert "Swap not started" in result
+        assert music.playlist == before
+
+    @pytest.mark.parametrize(
+        "titles, replace, kept",
+        [
+            (["Baby", "Baby, It’s Cold Outside"], "Baby, It's Cold Outside", ["Baby"]),
+            (["Baby", "Baby, It’s Cold Outside"], " Baby, It’s Cold Outside ", ["Baby"]),
+            (["Baby", "Baby, It’s Cold Outside"], "Baby, It's Cold Outside\n", ["Baby"]),
+            (["Hello", "Goodbye", "Hello Goodbye"], "Hello\nGoodbye", ["Hello Goodbye"]),
+            (["Help", "Help!"], "Help", ["Help!"]),
+        ],
+        ids=["comma", "outer-spaces", "ends-in-a-newline", "one-title-per-line", "punctuation"],
+    )
+    def test_swap_removes_only_the_titles_named(self, titles, replace, kept, rig):
+        self._library_has_editions(rig, "1095574708")
+        before = [track(title, "Someone") for title in titles]
+        music = FakeMusicApp([self.IN_MUSIC_APP], playlist=before)
+        music.install(rig.monkeypatch, rig.asc)
+
+        result = server.playlist(action="add", playlist="Test", track="1095574708", replace=replace)
+
+        assert "Swapped" in result
+        assert [t["name"] for t in music.playlist] == [*kept, self.IN_MUSIC_APP["name"]]
+
+    def test_swap_stays_in_one_playlist_when_music_app_stops_listing_them(self, rig):
+        self._library_has_editions(rig, "1095574708")
+        rig.asc.get_playlist_names.side_effect = [(True, ["Test"]), *[(False, "Timed out")] * 9]
+        rig.http.replace(
+            "GET",
+            re.compile(r"https://[^/]+/v1/me/library/playlists(\?|$)"),
+            json={"data": [{"id": "p.other", "attributes": {"name": "New Test"}}]},
+        )
+        music = FakeMusicApp([self.IN_MUSIC_APP], playlist=[self.OTHER_SONG])
+        music.install(rig.monkeypatch, rig.asc)
+        written_to = []
+
+        def add_track_to_playlist(playlist_name, *args, **kwargs):
+            written_to.append(playlist_name)
+            return music.add_track_to_playlist(playlist_name, *args, **kwargs)
+
+        rig.monkeypatch.setattr(rig.asc, "add_track_to_playlist", add_track_to_playlist)
+
+        server.playlist(action="add", playlist="Test", track="1095574708", replace="Clair de lune")
+
+        assert written_to == ["Test"]
+        assert music.playlist == [self.IN_MUSIC_APP]
+
+    def test_swap_keeps_the_old_track_when_music_app_reverts_a_second_copy(self, rig):
+        """The copy already there must not pass for the one just added."""
+        self._library_has_editions(rig, "1095574708")
+        before = [self.IN_MUSIC_APP, self.OTHER_SONG]
+        music = FakeMusicApp([self.IN_MUSIC_APP], playlist=before, reverted_adds=2)
+        music.install(rig.monkeypatch, rig.asc)
+
+        result = server.playlist(
+            action="add",
+            playlist="Test",
+            track="1095574708",
+            replace="Clair de lune",
+            allow_duplicates=True,
+        )
+
+        assert "Swap aborted" in result
+        assert music.playlist == before
+
+    @pytest.mark.parametrize(
+        "reverted_adds, left", [(0, "25"), (2, "Old")], ids=["added", "reverted"]
+    )
+    @pytest.mark.parametrize(
+        "new", ["Hello", '[{"name": "Hello", "artist": "Adele"}]'], ids=["name", "json"]
+    )
+    def test_swap_by_name_does_not_take_the_old_track_for_the_new_one(
+        self, new, reverted_adds, left, rig
+    ):
+        old, wanted = track("Hello", "Adele", "Old"), track("Hello", "Adele", "25")
+        music = FakeMusicApp([wanted], playlist=[old], reverted_adds=reverted_adds)
+        music.install(rig.monkeypatch, rig.asc)
+
+        server.playlist(
+            action="add",
+            playlist="Test",
+            track=new,
+            album="25",
+            replace="Hello",
+            allow_duplicates=True,
+        )
+
+        assert [t["album"] for t in music.playlist] == [left]
+
+    def test_swap_does_not_count_a_copy_that_was_there_before(self, rig):
+        wanted, old = track("Hello", "Adele"), track("Farewell", "Adele")
+        music = FakeMusicApp([wanted], playlist=[wanted, old], reverted_adds=2)
+        music.install(rig.monkeypatch, rig.asc)
+        swap = {"action": "add", "playlist": "Test", "track": "Hello", "replace": "Farewell"}
+
+        reverted = server.playlist(**swap, allow_duplicates=True)
+        assert "Swap aborted" in reverted
+        assert music.playlist == [wanted, old]
+
+        music.reverted_adds = 0
+        landed = server.playlist(**swap, allow_duplicates=True)
+        assert "Swapped" in landed
+        assert music.playlist == [wanted, wanted]
+
+    @pytest.mark.parametrize("album", ["", "Live"])
+    def test_swap_does_not_take_a_short_number_for_an_id(self, album, rig):
+        old, live = track("Old", "Prince"), track("1999 (Live)", "Prince", "Live")
+        music = FakeMusicApp([live], playlist=[old]).install(rig.monkeypatch, rig.asc)
+
+        result = server.playlist(
+            action="add", playlist="Test", track="1999", album=album, replace="Old"
+        )
+
+        assert "Swap aborted" in result
+        assert old in music.playlist
+
+    def test_a_song_that_cannot_be_checked_after_the_add_is_not_added_again(self, rig):
+        self._library_has_editions(rig, "1095574708")
+        music = FakeMusicApp([self.IN_MUSIC_APP]).install(rig.monkeypatch, rig.asc)
+
+        def find_tracks(name="", artist="", playlist_name=None, track_id=None):
+            if playlist_name and music.playlist:
+                return False, "Music timed out"
+            return music.find_tracks(name, artist, playlist_name, track_id)
+
+        rig.monkeypatch.setattr(rig.asc, "find_tracks", find_tracks)
+
+        result = server.playlist(action="add", playlist="Test", track="1095574708")
+
+        assert "couldn't confirm" in result
+        assert music.playlist == [self.IN_MUSIC_APP]
+
+    def test_an_unreadable_library_search_is_reported(self, rig):
+        self._apple_says_owned(rig)
+        rig.http.get(f"{server.BASE_URL}/me/library/search", body="<html>")
+
+        result = server.playlist(action="add", playlist="Test", track="1095574708", auto_add=True)
+
+        assert "Could not check your library" in result
+        assert self._writes(rig) == []
+
+    def test_swap_keeps_a_track_that_only_looks_like_the_old_one(self, rig):
+        self._library_has_editions(rig, "1095574708")
+        library = [self.CLEAN, self.EXPLICIT, self.OTHER_SONG]
+        music = FakeMusicApp(library, playlist=[self.CLEAN]).install(rig.monkeypatch, rig.asc)
+
+        result = server.playlist(
+            action="add", playlist="Test", track="Clair de lune", replace="1095574708"
+        )
+
+        assert "looks the same" in result
+        assert music.playlist == [self.CLEAN]
+
+    def test_swap_reports_a_removal_music_app_reverted(self, rig):
+        self._library_has_editions(rig, "1095574708")
+        music = FakeMusicApp([self.IN_MUSIC_APP], playlist=[self.LIVE])
+        music.install(rig.monkeypatch, rig.asc)
+        rig.monkeypatch.setattr(rig.asc, "remove_track_from_playlist", lambda *a, **k: (True, "ok"))
+
+        result = server.playlist(
+            action="add", playlist="Test", track="1095574708", replace=self.LIVE["name"]
+        )
+
+        assert "didn't take" in result
+        assert "Swapped" not in result
+        assert "REMOVE FROM PLAYLIST" not in server.config(action="audit-log")
+
+    @pytest.mark.parametrize("requested", ["1095574708", "i.1095574708"])
+    @pytest.mark.parametrize("in_playlist, added", [("999999999", True), ("1095574708", False)])
+    def test_playlist_id_duplicate_check_is_by_edition(self, in_playlist, added, requested, rig):
+        self._library_has_editions(rig, "1095574708")
+        row = {
+            "id": f"i.playlist{in_playlist}",
+            "attributes": {**self.EDITION, "playParams": {"catalogId": in_playlist}},
+        }
+        rig.http.replace("GET", rig.playlist_tracks, json={"data": [row]})
+
+        result = server.playlist(action="add", playlist="p.test", track=requested, auto_add=False)
+
+        assert bool(self._writes(rig)) == added
+        assert ("Skipped duplicate" in result) != added
+
     @pytest.mark.parametrize(
         "track, reread, logged",
         [
@@ -4963,7 +5357,7 @@ class TestCatalogIdAddRespectsAutoAdd:
     def _apple_says_owned(self, rig, *library_ids):
         """The catalog lookup answers with the song's copies in the library."""
         copies = {"library": {"data": [{"id": i} for i in library_ids]}}
-        song = {"id": "1095574708", "attributes": self.SONG, "relationships": copies}
+        song = {"id": "1095574708", "attributes": self.EDITION, "relationships": copies}
         rig.http.replace(
             "GET", f"{server.BASE_URL}/catalog/us/songs/1095574708", json={"data": [song]}
         )
@@ -4986,9 +5380,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         self._apple_says_owned(rig)
         search = rig.http.get(f"{server.BASE_URL}/me/library/search", json={"results": {}})
 
-        result = server.playlist(
-            action="add", playlist="Test", track="1095574708", auto_add=False
-        )
+        result = server.playlist(action="add", playlist="Test", track="1095574708", auto_add=False)
 
         assert "not in your library" in result
         assert search.call_count == 0
@@ -5044,21 +5436,16 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert self._writes(rig) == []
         assert "Stopped at i.b" in result and "allow_duplicates" not in result
 
-    def test_swap_keeps_the_old_song_when_the_new_one_cannot_be_checked(self, one_song_playlist):
+    def test_song_that_cannot_be_checked_does_not_count_as_landed(self, one_song_playlist):
         """A catalog ID skips the swap's own re-check, so the add must report the miss."""
         rig = one_song_playlist
         self._apple_says_owned(rig, "i.b")
         rig.http.get(f"{server.BASE_URL}/me/library/songs/i.b", json={"data": []})
-        removed = []
-        rig.monkeypatch.setattr(server, "_playlist_remove", lambda *a, **k: removed.append(a) or "")
-        rig.monkeypatch.setattr(
-            server, "_playlist_remove_api", lambda *a, **k: removed.append(a) or ""
-        )
 
-        result = server.playlist(action="add", playlist="p.test", track="1095574708", replace="A")
+        result = server.playlist(action="add", playlist="p.test", track="1095574708")
 
         assert "Not added: Gymnopédie No. 1" in result
-        assert removed == [] and self._writes(rig) == []
+        assert not server._add_landed(result) and self._writes(rig) == []
 
     def test_add_to_a_playlist_called_not_added_counts_as_landed(self):
         assert server._add_landed("Added 1 track(s) to 'Not Added: Favorites':\n  + A")

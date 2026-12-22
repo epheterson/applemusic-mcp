@@ -19,6 +19,8 @@ import responses as responses_lib
 from applemusic_mcp import server
 from applemusic_mcp import amp_api as _amp_api_module
 
+from .fake_music_app import FakeMusicApp, track
+
 
 @pytest.fixture(autouse=True)
 def _empty_playlist_contents(monkeypatch):
@@ -26,12 +28,6 @@ def _empty_playlist_contents(monkeypatch):
     the network guard makes it a failed read (None), which now stops the add.
     Default to an empty playlist; tests about the contents stub their own."""
     monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: [])
-
-
-@pytest.fixture(autouse=True)
-def _library_adds_sync_at_once(monkeypatch):
-    """A song just added to the library is in Music.app by the first check."""
-    monkeypatch.setattr(server.asc, "find_library_track", lambda n, a="", album="": (True, n))
 
 
 # ---------------------------------------------------------------------------
@@ -3724,11 +3720,9 @@ class TestPlaylistAddAppleScriptIds:
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
         monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
-        monkeypatch.setattr(server.asc, "track_exists_in_playlist", lambda pl, n, a: (True, False))
-        monkeypatch.setattr(
-            server.asc, "add_track_to_playlist", lambda pl, name, artist: (True, "ok")
-        )
-        monkeypatch.setattr(server, "_verify_track_in_playlist", lambda pl, n, a: True)
+        monkeypatch.setattr(server.time, "sleep", lambda _: None)
+        FakeMusicApp([track("Hey Jude", "Beatles")]).install(monkeypatch, server.asc)
+        _library_search_finds_nothing()
         # Library song info lookup
         responses_lib.add(
             responses_lib.GET,
@@ -4280,10 +4274,8 @@ class TestPlaylistAddAlbum:
         monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
-        monkeypatch.setattr(server.asc, "track_exists_in_playlist", lambda pl, n, a: (True, False))
-        # Album tracks go through ids_list -> asc.add_track_to_playlist (not _smart_as)
-        monkeypatch.setattr(server.asc, "add_track_to_playlist", lambda pl, n, a: (True, "ok"))
-        monkeypatch.setattr(server, "_verify_track_in_playlist", lambda pl, n, a: True)
+        music = FakeMusicApp([], syncing=[track("Come Together", "Beatles")])
+        music.install(monkeypatch, server.asc)
         monkeypatch.setattr(
             server, "time", type("T", (), {"sleep": staticmethod(lambda s: None), "monotonic": time.monotonic})()
         )
@@ -4369,10 +4361,8 @@ class TestPlaylistAddAlbum:
         monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
-        monkeypatch.setattr(server.asc, "track_exists_in_playlist", lambda pl, n, a: (True, False))
-        # ids_list path uses asc.add_track_to_playlist, not _smart_as_add_track_to_playlist
-        monkeypatch.setattr(server.asc, "add_track_to_playlist", lambda pl, n, a: (True, "ok"))
-        monkeypatch.setattr(server, "_verify_track_in_playlist", lambda pl, n, a: True)
+        music = FakeMusicApp([], syncing=[track("Come Together", "Beatles")])
+        music.install(monkeypatch, server.asc)
         monkeypatch.setattr(
             server, "time", type("T", (), {"sleep": staticmethod(lambda s: None), "monotonic": time.monotonic})()
         )
@@ -4571,10 +4561,8 @@ class TestPlaylistAddAlbum:
             },
             status=200,
         )
-        monkeypatch.setattr(server.asc, "track_exists_in_playlist", lambda pl, n, a: (True, False))
-        # ids_list path uses asc.add_track_to_playlist, not _smart_as_add_track_to_playlist
-        monkeypatch.setattr(server.asc, "add_track_to_playlist", lambda pl, n, a: (True, "ok"))
-        monkeypatch.setattr(server, "_verify_track_in_playlist", lambda pl, n, a: True)
+        music = FakeMusicApp([], syncing=[track("Come Together", "Beatles")])
+        music.install(monkeypatch, server.asc)
         monkeypatch.setattr(
             server, "time", type("T", (), {"sleep": staticmethod(lambda s: None), "monotonic": time.monotonic})()
         )
@@ -4656,13 +4644,18 @@ class TestPlaylistAddIdsAppleScriptMode:
         responses_lib.add(
             responses_lib.GET,
             "https://api.music.apple.com/v1/catalog/us/songs/1234567890",
-            json={"data": [{"attributes": {"name": "Hey Jude", "artistName": "Beatles"}}]},
+            json={
+                "data": [
+                    {
+                        "attributes": {"name": "Hey Jude", "artistName": "Beatles"},
+                        "relationships": {"library": {"data": [{"id": "i.mine"}]}},
+                    }
+                ]
+            },
             status=200,
         )
-        # Track exists in playlist -> skip
-        monkeypatch.setattr(server.asc, "track_exists_in_playlist", lambda pl, n, a: (True, True))
-        attach = MagicMock()
-        monkeypatch.setattr(server.asc, "add_track_to_playlist", attach)
+        song = track("Hey Jude", "Beatles")
+        music = FakeMusicApp([song], playlist=[song]).install(monkeypatch, server.asc)
         monkeypatch.setattr(
             server,
             "get_user_preferences",
@@ -4677,7 +4670,7 @@ class TestPlaylistAddIdsAppleScriptMode:
         _library_search_finds_nothing()
         result = server._playlist_add("My PL", "1234567890", auto_add=True)
         assert "Skipped duplicate: Hey Jude" in result
-        assert not attach.called
+        assert music.playlist == [song]
         assert "POST" not in [c.request.method for c in responses_lib.calls]
 
     @responses_lib.activate
@@ -4702,12 +4695,8 @@ class TestPlaylistAddIdsAppleScriptMode:
             json={"data": [{"attributes": {"name": "Hey Jude", "artistName": "Beatles"}}]},
             status=200,
         )
-        monkeypatch.setattr(server.asc, "track_exists_in_playlist", lambda pl, n, a: (True, False))
-        monkeypatch.setattr(
-            server.asc,
-            "add_track_to_playlist",
-            lambda pl, name, artist: (False, f"Track not found: {name}"),
-        )
+        FakeMusicApp([]).install(monkeypatch, server.asc)
+        monkeypatch.setattr(server, "_SYNC_POLL_BUDGET_S", 0)
         monkeypatch.setattr(
             server,
             "get_user_preferences",
@@ -4745,10 +4734,7 @@ class TestPlaylistAddIdsAppleScriptMode:
             json={"data": [{"attributes": {"name": "Hey Jude", "artistName": "Beatles"}}]},
             status=200,
         )
-        monkeypatch.setattr(server.asc, "track_exists_in_playlist", lambda pl, n, a: (True, False))
-        monkeypatch.setattr(
-            server.asc, "add_track_to_playlist", lambda pl, name, artist: (True, "ok")
-        )
+        FakeMusicApp([], syncing=[track("Hey Jude", "Beatles")]).install(monkeypatch, server.asc)
         monkeypatch.setattr(
             server,
             "get_user_preferences",
@@ -4787,12 +4773,9 @@ class TestPlaylistAddIdsAppleScriptMode:
             json={"data": [{"attributes": {"name": "Hey Jude", "artistName": "Beatles"}}]},
             status=200,
         )
-        monkeypatch.setattr(server.asc, "track_exists_in_playlist", lambda pl, n, a: (True, False))
-        monkeypatch.setattr(
-            server.asc, "add_track_to_playlist", lambda pl, name, artist: (True, "ok")
-        )
-        # verify always returns False
-        monkeypatch.setattr(server, "_verify_track_in_playlist", lambda pl, n, a: False)
+        monkeypatch.setattr(server.time, "sleep", lambda _: None)
+        music = FakeMusicApp([], syncing=[track("Hey Jude", "Beatles")], reverted_adds=2)
+        music.install(monkeypatch, server.asc)
         monkeypatch.setattr(server, "_VERIFY_DELAY_S", 0)
         monkeypatch.setattr(
             server,
@@ -5868,22 +5851,8 @@ class TestPlaylistAddRemainingCoverage:
             },
             status=200,
         )
-        monkeypatch.setattr(server.asc, "track_exists_in_playlist", lambda pl, n, a: (True, False))
-        # First add: success. First verify: fail. Retry add: success. Retry verify: success.
-        add_calls = [0]
-
-        def add_track(pl, name, artist):
-            add_calls[0] += 1
-            return (True, "ok")
-
-        verify_calls = [0]
-
-        def verify_track(pl, name, artist):
-            verify_calls[0] += 1
-            return verify_calls[0] > 1  # First verify fails, retry verify passes
-
-        monkeypatch.setattr(server.asc, "add_track_to_playlist", add_track)
-        monkeypatch.setattr(server, "_verify_track_in_playlist", verify_track)
+        music = FakeMusicApp([], syncing=[track("Come Together", "Beatles")], reverted_adds=1)
+        music.install(monkeypatch, server.asc)
         _library_search_finds_nothing()
         result = server._playlist_add("My PL", "1234567890", auto_add=True)
         # Retry succeeded -> added.append at line 3585
@@ -5917,9 +5886,8 @@ class TestPlaylistAddRemainingCoverage:
             },
             status=200,
         )
-        monkeypatch.setattr(server.asc, "track_exists_in_playlist", lambda pl, n, a: (True, False))
-        monkeypatch.setattr(server.asc, "add_track_to_playlist", lambda pl, n, a: (True, "ok"))
-        monkeypatch.setattr(server, "_verify_track_in_playlist", lambda pl, n, a: True)
+        music = FakeMusicApp([], syncing=[track("Come Together", "Beatles")])
+        music.install(monkeypatch, server.asc)
         # Track name that fails -> goes to errors
         monkeypatch.setattr(
             server,
@@ -5932,13 +5900,11 @@ class TestPlaylistAddRemainingCoverage:
         assert "Added 1 track(s), 1 failed" in result
 
     @responses_lib.activate
-    def test_no_tracks_added_no_steps(
+    def test_library_id_with_no_song_is_reported(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
-        """Line 3629: library ID, empty data -> no added/errors/steps -> 'No tracks added'."""
         self._base_monkeypatches(monkeypatch)
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
-        # Library ID (not catalog) -> no "Adding to library" step
         responses_lib.add(
             responses_lib.GET,
             "https://api.music.apple.com/v1/me/library/songs/i.libXYZ",
@@ -5946,9 +5912,7 @@ class TestPlaylistAddRemainingCoverage:
             status=200,
         )
         result = server._playlist_add("My PL", "i.libXYZ")
-        # data=[] -> continue at 3533, steps=[], added=[], errors=[]
-        # else: if steps: (False) -> return "No tracks added"
-        assert "No tracks added" in result
+        assert "Could not get info for i.libXYZ" in result
 
     @responses_lib.activate
     def test_api_mode_dup_check_not_duplicate(
@@ -6262,6 +6226,7 @@ class TestPlaylistAddDryRun:
         )
 
     def test_catalog_ids_pass_through_and_dedup(self, monkeypatch):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         self._stub(monkeypatch, existing=[{"catalog_id": "1441164805", "name": "Yesterday"}])
         result = server.playlist(
             action="add",
@@ -6406,6 +6371,7 @@ class TestDryRunFidelity:
         )
         monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: [])
         monkeypatch.setattr(server.amp_api, "search_library_songs", lambda q, n: [])
+        FakeMusicApp([], playlist=[track("Old", "X")]).install(monkeypatch, server.asc)
         result = server.playlist(
             action="add", playlist="P", track="New", replace="Old", dry_run=True
         )

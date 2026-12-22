@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
 import applemusic_mcp.server as server
+
+from .fake_music_app import FakeMusicApp, track
 
 # -- HIGH: destructive web ops must not destroy the wrong playlist ----------
 
@@ -182,7 +186,7 @@ def _stub_attach(monkeypatch, add_calls, verify):
         ),
     )
     monkeypatch.setattr(server.requests, "post", lambda *a, **k: _Resp(202, {}))
-    monkeypatch.setattr(server.asc, "find_library_track", lambda n, a, alb: (True, {}))  # synced
+    monkeypatch.setattr(server.asc, "find_library_track", lambda n, a: (True, {}))  # synced
     monkeypatch.setattr(
         server.amp_api, "resolve_playlist", lambda n, **k: {"id": "p.user", "canEdit": True}
     )
@@ -243,24 +247,27 @@ def test_swap_aborts_when_add_not_confirmed(monkeypatch):
     """If the new track's add can't be confirmed (Music.app revert), the OLD track is
     NOT removed — the Coltrane data-loss case."""
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+    old = track("Old Song", "Somebody")
+    FakeMusicApp([], playlist=[old]).install(monkeypatch, server.asc)
+    monkeypatch.setattr(server, "_resolve_playlist", lambda p: _fake_resolved())
     monkeypatch.setattr(server, "_playlist_add", lambda *a, **k: "Error: did not persist (revert)")
     removed = []
-    monkeypatch.setattr(server, "_playlist_remove", lambda p, t, ar: removed.append(t) or "removed")
+    monkeypatch.setattr(server, "_playlist_remove", lambda *a, **k: removed.append(k) or "removed")
     out = server.playlist(action="add", playlist="Jazz", track="Coltrane", replace="Old Song")
     assert "aborted" in out.lower() and removed == []  # old track kept
 
 
 def test_swap_removes_old_only_after_add_confirms(monkeypatch):
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+    old = track("Old Song", "Somebody")
+    music = FakeMusicApp([], playlist=[old]).install(monkeypatch, server.asc)
     monkeypatch.setattr(
         server, "_playlist_add", lambda *a, **k: "Added Coltrane to Jazz (via Music.app)"
     )
     monkeypatch.setattr(server, "_resolve_playlist", lambda p: _fake_resolved())
     monkeypatch.setattr(server, "_confirm_swap_track", lambda *a, **k: True)
-    removed = []
-    monkeypatch.setattr(server, "_playlist_remove", lambda p, t, ar: removed.append(t) or "Removed")
     out = server.playlist(action="add", playlist="Jazz", track="Coltrane", replace="Old Song")
-    assert "Swapped" in out and removed == ["Old Song"]
+    assert "Swapped" in out and music.playlist == []
 
 
 def test_swap_aborts_when_strict_confirm_fails(monkeypatch):
@@ -268,6 +275,8 @@ def test_swap_aborts_when_strict_confirm_fails(monkeypatch):
     reverted add hiding behind a similar title) → old track kept. The substring-verify
     data-loss fix."""
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+    old = track("Old Song", "Somebody")
+    FakeMusicApp([], playlist=[old]).install(monkeypatch, server.asc)
     monkeypatch.setattr(
         server, "_playlist_add", lambda *a, **k: "Added One to Jazz (via Music.app)"
     )
@@ -299,12 +308,11 @@ def test_add_landed_is_conservative():
 
 
 def _fake_resolved(api_id="p.1", name="Jazz"):
-    import types as _t
-
-    return _t.SimpleNamespace(api_id=api_id, applescript_name=name, error=None, fuzzy_match=None)
+    return server.ResolvedPlaylist(raw_input=name, api_id=api_id, applescript_name=name)
 
 
-def test_offmac_swap_aborts_when_confirm_fails(monkeypatch):
+@pytest.mark.parametrize("track", ["Coltrane", "i.abc"])
+def test_offmac_swap_aborts_when_confirm_fails(track, monkeypatch):
     """Off-mac there's no native verify; if the strict confirm can't find the exact
     track, the old track is NOT removed."""
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
@@ -313,7 +321,7 @@ def test_offmac_swap_aborts_when_confirm_fails(monkeypatch):
     monkeypatch.setattr(server, "_confirm_swap_track", lambda *a, **k: False)
     removed = []
     monkeypatch.setattr(server, "_playlist_remove_api", lambda p, t, ar: removed.append(t) or "rm")
-    out = server.playlist(action="add", playlist="Jazz", track="Coltrane", replace="Old Song")
+    out = server.playlist(action="add", playlist="Jazz", track=track, replace="Old Song")
     assert "aborted" in out.lower() and removed == []
 
 

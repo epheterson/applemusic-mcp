@@ -1839,7 +1839,6 @@ class TestPlaylistRemove:
         assert "failed" in out.lower() or "Bad input" in out
 
     def test_remove_by_persistent_id(self, monkeypatch):
-        """Lines 7702-7708: PERSISTENT_ID type - verify skipped (name=None)."""
         monkeypatch.setattr(
             server,
             "_resolve_playlist",
@@ -1857,6 +1856,7 @@ class TestPlaylistRemove:
             "remove_track_from_playlist",
             lambda pl, track_name=None, artist=None, track_id=None: (True, "Removed"),
         )
+        monkeypatch.setattr(server.asc, "find_tracks", lambda **k: (True, []))
         out = server._playlist_remove(playlist="Rock", track="ABC123DEF456", verify=True)
         assert "removed" in out.lower()
 
