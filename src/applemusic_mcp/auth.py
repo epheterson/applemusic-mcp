@@ -453,13 +453,14 @@ def get_user_token() -> str:
     """Get the music user token or raise if not found.
 
     Honors APPLEMUSIC_USER_TOKEN if set (for headless / CI runs), else the stored token."""
-    env_tok = os.environ.get("APPLEMUSIC_USER_TOKEN")
-    if env_tok:
-        return env_tok
-    raw = secret_get("music_user_token")
-    if not raw:
-        raise FileNotFoundError("Music user token not found. Run: applemusic-mcp login")
-    return json.loads(raw)["music_user_token"]
+    token = os.environ.get("APPLEMUSIC_USER_TOKEN")
+    if not token:
+        raw = secret_get("music_user_token")
+        if not raw:
+            raise FileNotFoundError("Music user token not found. Run: applemusic-mcp login")
+        token = json.loads(raw)["music_user_token"]
+    # A line break makes requests raise an error that quotes the token.
+    return "".join(token.split())
 
 
 def save_user_token(token: str) -> None:
