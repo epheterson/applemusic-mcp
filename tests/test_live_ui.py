@@ -7,9 +7,8 @@ CoreGraphics. It is inherently version-fragile — element hierarchies and the
 behaviour of synthetic clicks differ across macOS / Music.app releases (this is
 exactly how the AXPress-no-op playback bug shipped). GitHub CI can't exercise
 any of it: there's no Music.app, no display, no Accessibility grant. So these
-tests are the local gate that must pass **on every Mac/Music version we support
-before a release that touches UI logic** — run them on the iMac (macOS 15 /
-Music 1.5) AND the mini (macOS 26 / Music 26).
+tests are the local gate that must pass **on one Mac per macOS version in use
+before a release that touches UI logic**.
 
 They drive the REAL Music.app and start playback, so:
   * gated behind ``TEST_UI=1`` and skipped otherwise (CI, headless, non-mac),
