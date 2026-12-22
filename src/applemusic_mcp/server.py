@@ -2606,7 +2606,7 @@ def _find_matching_catalog_song(
         Tuple of (song_dict, error_message, fuzzy_match_result)
         - On success: (song dict, None, fuzzy_result or None)
         - On not found: (None, "Not found in catalog", None)
-        - On a failed search: (None, the reason, None)
+        - On a failed or rate-limited search: (None, the reason, None)
     """
     search_term = f"{name} {artist}".strip() if artist else name
     try:
@@ -2899,6 +2899,8 @@ def _find_track_id(name: str, artist: str = "") -> tuple[str | None, str | None,
 
         catalog_id = song.get("id", "")
         display = f"{song_name} - {song_artist}"
+        if failures:
+            display += f" ({failures[0]})"
 
         # Cache for later lookups
         cache = get_track_cache()
@@ -4687,7 +4689,7 @@ def _playlist_add_preview(
         song, err, fuzzy = _find_matching_catalog_song(r.value, r.artist or artist)
         if song is None:
             if err == _THROTTLED_REASON:
-                problems.append(_THROTTLED_REASON)
+                problems.append(_throttled_at_msg(r.value))
                 break
             problems.append(f"{r.value}: {err or 'Not found in catalog'}")
             continue
@@ -7619,7 +7621,7 @@ def _catalog_match_tracks(
         if song is None:
             # A throttle surfaces here as the rate-limit reason, not "not found"
             # (#42) — stop, and mark the remainder UNKNOWN rather than absent.
-            if amp_api.throttled_recently():
+            if err == _THROTTLED_REASON:
                 throttled = True
                 never_asked.extend(x.value or x.raw for x in considered[i:])
                 break
