@@ -6459,6 +6459,21 @@ class TestDryRunFidelity:
         assert "Would skip" not in result
         assert "duplicates are NOT being filtered out" in result
 
+    @pytest.mark.parametrize(
+        "artist, outcome", [("", "Would skip (1)"), ("Johnny Cash", "Would add (1)")]
+    )
+    def test_macos_compares_the_artist_only_when_given(self, artist, outcome, monkeypatch):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        self._preview_stub(
+            monkeypatch,
+            existing=[{"catalog_id": "111", "name": "Hurt", "artist": "Nine Inch Nails"}],
+            lib=[{"id": "i.b", "catalog_id": "222", "name": "Hurt", "artist": "Johnny Cash"}],
+        )
+        result = server.playlist(
+            action="add", playlist="P", track="Hurt", artist=artist, dry_run=True, auto_add=False
+        )
+        assert outcome in result
+
     def test_reports_truncation_instead_of_silently_capping(self, monkeypatch):
         """Silent truncation reads as 'that's everything'."""
         self._preview_stub(
