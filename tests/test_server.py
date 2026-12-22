@@ -643,7 +643,10 @@ class TestAuthTool:
 
     def test_signin_success(self, monkeypatch):
         import applemusic_mcp.browser as browser
+        from applemusic_mcp import safari
 
+        monkeypatch.setattr(safari, "media_user_token", lambda: (False, "no safari session"))
+        monkeypatch.setattr(browser, "is_available", lambda: True)
         monkeypatch.setattr(
             browser,
             "signin_interactive",

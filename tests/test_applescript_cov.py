@@ -16,6 +16,7 @@ import types
 import pytest
 
 from applemusic_mcp import applescript as asc
+from applemusic_mcp import safari
 from tests import conftest
 
 # Keep a handle to the real implementation so its own logic can still be tested
@@ -47,6 +48,28 @@ def test_debris_sweep_touches_music_only_for_a_live_gate(monkeypatch, gate, swee
     conftest._sweep_test_debris()
 
     assert bool(scripts) is sweeps
+
+
+def _applescript_is_refused():
+    try:
+        safari.run_applescript("return 1")
+    except pytest.fail.Exception:
+        return True
+    return False
+
+
+@pytest.fixture(scope="module")
+def refused_outside_a_test():
+    return _applescript_is_refused()
+
+
+def test_a_mocked_test_cannot_run_applescript():
+    assert _applescript_is_refused()
+
+
+@pytest.mark.skipif(conftest.live_gate_set(), reason="a live gate allows AppleScript here")
+def test_class_and_module_hooks_cannot_run_applescript(refused_outside_a_test):
+    assert refused_outside_a_test
 
 
 # ---------------------------------------------------------------------------

@@ -17,7 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 import responses
 
-from applemusic_mcp import server
+from applemusic_mcp import safari_player, server
 from applemusic_mcp.server import InputType, ResolvedInput, ResolvedPlaylist
 
 
@@ -28,6 +28,11 @@ def _reset_active_playback():
     server._active_playback_engine = ""
     yield
     server._active_playback_engine = ""
+
+
+@pytest.fixture(autouse=True)
+def _no_safari_tabs(monkeypatch):
+    monkeypatch.setattr(safari_player, "music_tab_count", lambda: 0)
 
 
 # ---------------------------------------------------------------------------
