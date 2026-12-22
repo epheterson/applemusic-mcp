@@ -5060,6 +5060,56 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert "Not added: Gymnopédie No. 1" in result
         assert removed == [] and self._writes(rig) == []
 
+    def _then_playlist_reads(self, rig, **response):
+        """What Apple answers when p.test is read again after the add."""
+        tracks = re.compile(r"https://[^/]+/v1/me/library/playlists/p\.test/tracks")
+        rig.http.get(tracks, **response)
+
+    def test_playlist_id_add_reports_a_song_apple_dropped(self, one_song_playlist):
+        """#103: Apple answered 204 without storing i.b, and it was reported as added."""
+        rig = one_song_playlist
+        for song_id, name in (("i.b", "B"), ("i.c", "C")):
+            rig.http.get(
+                f"{server.BASE_URL}/me/library/songs/{song_id}",
+                json={"data": [{"attributes": {"name": name}}]},
+            )
+        self._then_playlist_reads(rig, json={"data": [{"id": "i.a"}, {"id": "i.c"}]})
+
+        result = server.playlist(action="add", playlist="p.test", track="i.b,i.c")
+
+        assert "Added 1 track(s)" in result
+        assert "1 track(s) were NOT added" in result and "✗ i.b" in result
+        audit = server.config(action="audit-log")
+        assert "i.c" in audit and "i.b" not in audit
+
+    @pytest.mark.parametrize(
+        "reread",
+        [{"json": {"data": [{"id": "i.a"}]}}, {"json": {"data": []}}, {"status": 500}],
+        ids=["dropped", "lagging", "unreadable"],
+    )
+    def test_off_macos_album_swap_keeps_the_old_song_unless_the_new_one_landed(
+        self, reread, one_song_playlist
+    ):
+        """Off macOS, a swap that names an album adds through the same code."""
+        rig = one_song_playlist
+        rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+        self._apple_says_owned(rig, "i.b")
+        rig.http.get(
+            f"{server.BASE_URL}/me/library/songs/i.b", json={"data": [{"attributes": self.SONG}]}
+        )
+        self._then_playlist_reads(rig, **reread)
+        removed = []
+        rig.monkeypatch.setattr(
+            server, "_playlist_remove_api", lambda *a, **k: removed.append(a) or ""
+        )
+
+        result = server.playlist(
+            action="add", playlist="p.test", track="1095574708", album="Satie", replace="A"
+        )
+
+        assert len(self._writes(rig)) == 1
+        assert removed == [] and "Swap aborted" in result
+
     def test_add_to_a_playlist_called_not_added_counts_as_landed(self):
         assert server._add_landed("Added 1 track(s) to 'Not Added: Favorites':\n  + A")
 

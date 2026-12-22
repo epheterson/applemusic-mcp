@@ -1695,6 +1695,15 @@ def _pick_resolved_song(
     return None, ""
 
 
+def _dropped_songs_msg(dropped: list[str]) -> str:
+    return (
+        f"⚠️ {len(dropped)} track(s) were NOT added — Apple accepted the request "
+        "but did not store them. This is Apple-side (an unavailable or region-locked "
+        "recording), not a bad id, and it is silent unless checked:\n"
+        + "\n".join(f"  ✗ {n}" for n in dropped)
+    )
+
+
 def _playlist_add_api(
     playlist: str,
     track: str,
@@ -1906,12 +1915,7 @@ def _playlist_add_api(
         )
     out = f"Added {len(landed)} track(s) to '{dest}':\n" + "\n".join(f"  + {n}" for n in landed)
     if dropped:
-        out += (
-            f"\n\n⚠️ {len(dropped)} track(s) were NOT added — Apple accepted the request "
-            "but did not store them. This is Apple-side (an unavailable or region-locked "
-            "recording), not a bad id, and it is silent unless checked:\n"
-            + "\n".join(f"  ✗ {n}" for n in dropped)
-        )
+        out += f"\n\n{_dropped_songs_msg(dropped)}"
     if reread is None:
         out += "\n\n(Couldn't confirm what landed: re-reading the playlist failed.)"
     if fuzzy:
@@ -5309,9 +5313,7 @@ def _playlist_add(
             timeout=REQUEST_TIMEOUT,
         )
 
-        if response.status_code == 204:
-            steps.append(f"Added {len(library_ids)} track(s) to playlist")
-        elif response.status_code == 403:
+        if response.status_code == 403:
             return (
                 "Error: Cannot edit this playlist (not API-created). Use playlist_name on macOS.\n"
                 + "\n".join(steps)
@@ -5321,21 +5323,28 @@ def _playlist_add(
                 "Error: Cannot edit this playlist (not API-created). Use playlist_name on macOS.\n"
                 + "\n".join(steps)
             )
-        else:
-            response.raise_for_status()
+        response.raise_for_status()
 
-        # Verify
         success, updated = _get_playlist_track_names(resolved.api_id)
-        if success:
+        # An empty re-read can be Apple lagging behind the add, not a dropped song.
+        confirmed = success and bool(updated)
+        stored = {t["id"] for t in updated} if confirmed else set(library_ids)
+        landed = [lid for lid in library_ids if lid in stored]
+        dropped = [track_info.get(lid, lid) for lid in library_ids if lid not in stored]
+        note = "" if confirmed else " (accepted by Apple but not confirmed yet)"
+        steps.append(f"Added {len(landed)} track(s) to playlist{note}")
+        if dropped:
+            steps.append(_dropped_songs_msg(dropped))
+        elif confirmed:
             steps.append(f"Verified: playlist now has {len(updated)} tracks")
 
-        # Log successful add (API mode)
-        added_tracks = [track_info.get(tid, tid) for tid in library_ids]
-        audit_log.log_action(
-            "add_to_playlist",
-            {"playlist": resolved.api_id, "tracks": added_tracks, "method": "api"},
-            undo_info={"playlist_id": resolved.api_id, "library_ids": library_ids},
-        )
+        if landed:
+            added_tracks = [f"{track_info.get(lid, lid)}{note}" for lid in landed]
+            audit_log.log_action(
+                "add_to_playlist",
+                {"playlist": resolved.api_id, "tracks": added_tracks, "method": "api"},
+                undo_info={"playlist_id": resolved.api_id, "library_ids": landed},
+            )
         return "\n".join(steps)
 
     except requests.exceptions.RequestException as e:
