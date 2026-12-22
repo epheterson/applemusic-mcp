@@ -4982,6 +4982,86 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert attached == [{"data": [{"id": "i.mine", "type": "library-songs"}]}]
         assert search.call_count == 0
 
+    def _hey_jude(self, song_id, album):
+        return {
+            "id": song_id,
+            "attributes": {"name": "Hey Jude", "artistName": "The Beatles", "albumName": album},
+        }
+
+    @pytest.mark.parametrize(
+        "album, added", [("Past Masters", "i.past"), ("1", "i.one"), ("÷", "i.divide")]
+    )
+    def test_album_picks_the_version_from_the_library(self, album, added, rig):
+        copies = [
+            self._hey_jude("i.blue", "The Beatles 1967-1970 (The Blue Album)"),
+            self._hey_jude("i.past", "Past Masters, Vols. 1 & 2"),
+            self._hey_jude("i.one", "1"),
+            self._hey_jude("i.divide", "÷ (Deluxe)"),
+        ]
+        rig.http.get(
+            f"{server.BASE_URL}/me/library/search",
+            json={"results": {"library-songs": {"data": copies}}},
+        )
+
+        result = server.playlist(action="add", playlist="p.test", track="Hey Jude", album=album)
+
+        [attached] = [json.loads(c.request.body) for c in rig.http.calls if c.request.body]
+        assert [song["id"] for song in attached["data"]] == [added]
+        [picked] = [c["attributes"]["albumName"] for c in copies if c["id"] == added]
+        assert picked in result
+
+    def test_album_picks_the_version_from_the_catalog(self, rig):
+        """Apple ranks this version ninth unless the search names its album."""
+        others = [self._hey_jude(str(1440834224 + n), "1") for n in range(8)]
+        past = self._hey_jude("1441134371", "Past Masters, Vols. 1 & 2")
+
+        def search(request):
+            ranked = [past, *others] if "Past Masters" in request.params["term"] else [*others, past]
+            found = ranked[: int(request.params["limit"])]
+            return 200, {}, json.dumps({"results": {"songs": {"data": found}}})
+
+        rig.http.remove("GET", f"{server.BASE_URL}/catalog/us/search")
+        rig.http.add_callback("GET", f"{server.BASE_URL}/catalog/us/search", callback=search)
+        rig.http.get(
+            f"{server.BASE_URL}/me/library/search",
+            json={"results": {"library-songs": {"data": [self._hey_jude("i.one", "1")]}}},
+        )
+        owned = {"library": {"data": [{"id": "i.past"}]}}
+        rig.http.get(
+            f"{server.BASE_URL}/catalog/us/songs/1441134371",
+            json={"data": [{**past, "relationships": owned}]},
+        )
+
+        server.playlist(
+            action="add",
+            playlist="p.test",
+            track="Hey Jude",
+            artist="The Beatles",
+            album="Past Masters",
+        )
+
+        attached = [json.loads(c.request.body) for c in rig.http.calls if c.request.body]
+        assert attached == [{"data": [{"id": "i.past", "type": "library-songs"}]}]
+
+    def test_a_song_missing_from_the_album_is_not_swapped_for_another_version(self, rig):
+        one = self._hey_jude("i.one", "1")
+        rig.http.get(
+            f"{server.BASE_URL}/me/library/search",
+            json={"results": {"library-songs": {"data": [one]}}},
+        )
+        rig.http.replace(
+            "GET",
+            f"{server.BASE_URL}/catalog/us/search",
+            json={"results": {"songs": {"data": [self._hey_jude("1440834224", "1")]}}},
+        )
+
+        result = server.playlist(
+            action="add", playlist="p.test", track="Hey Jude", album="Abbey Road", auto_add=True
+        )
+
+        assert self._writes(rig) == []
+        assert "Could not find 'Hey Jude' on 'Abbey Road'" in result
+
     def test_an_unowned_song_takes_one_lookup(self, rig):
         self._apple_says_owned(rig)
         search = rig.http.get(f"{server.BASE_URL}/me/library/search", json={"results": {}})

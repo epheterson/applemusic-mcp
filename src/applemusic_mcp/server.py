@@ -2802,7 +2802,41 @@ def _search_library_songs(query: str, limit: int = 5) -> list[dict]:
     return []
 
 
-def _find_track_id(name: str, artist: str = "") -> tuple[str | None, str | None, str]:
+def _is_from_album(album: str, song_album: str) -> bool:
+    """Whether the album's whole words appear in the song's album, so "1" isn't in "1967-1970"."""
+    words = _normalize_for_match(album)
+    if not words:  # an album named only in symbols, like "÷"
+        return album.strip() in song_album
+    return f" {words} " in f" {_normalize_for_match(song_album)} "
+
+
+def _pick_song(songs: list[dict], name: str, artist: str, album: str) -> dict | None:
+    """The first song with this title, artist and album, preferring an exact album name."""
+    matches = []
+    for song in songs:
+        attrs = song.get("attributes", {})
+        if (
+            _loose_contains(name, attrs.get("name", ""))
+            and _loose_contains(artist, attrs.get("artistName", ""))
+            and _is_from_album(album, attrs.get("albumName", ""))
+        ):
+            matches.append(song)
+    if album:
+        for song in matches:
+            if _loose_equals(album, song["attributes"].get("albumName", "")):
+                return song
+    return matches[0] if matches else None
+
+
+def _song_display(attrs: dict) -> str:
+    display = f"{attrs.get('name', '')} - {attrs.get('artistName', '')}"
+    album = attrs.get("albumName", "")
+    return f"{display} ({album})" if album else display
+
+
+def _find_track_id(
+    name: str, artist: str = "", album: str = ""
+) -> tuple[str | None, str | None, str]:
     """Find a track by name, searching library first then catalog.
 
     This is the canonical way to find a track - always prefers library
@@ -2811,63 +2845,28 @@ def _find_track_id(name: str, artist: str = "") -> tuple[str | None, str | None,
     Args:
         name: Track name to search for (partial match)
         artist: Artist name (optional, improves matching)
+        album: Album name (optional, picks between versions)
 
     Returns:
         Tuple of (library_id, catalog_id, display_name)
-        - If in library: (library_id, None, "Name - Artist")
-        - If in catalog only: (None, catalog_id, "Name - Artist")
+        - If in library: (library_id, None, "Name - Artist (Album)")
+        - If in catalog only: (None, catalog_id, "Name - Artist (Album)")
         - If not found: (None, None, "")
     """
-    search_term = f"{name} {artist}".strip() if artist else name
-
     # 1. Search library first, by title alone: Apple's library search finds
-    # nothing for "title artist". The artist is matched on the results.
-    library_songs = _search_library_songs(name, limit=25)
-    for song in library_songs:
-        attrs = song.get("attributes", {})
-        song_name = attrs.get("name", "")
-        song_artist = attrs.get("artistName", "")
+    # nothing for "title artist". The rest is matched on the results.
+    song = _pick_song(_search_library_songs(name, limit=25), name, artist, album)
+    if song:
+        return song.get("id", ""), None, _song_display(song["attributes"])
 
-        # Partial match on name
-        if not _loose_contains(name, song_name):
-            continue
-        # Partial match on artist if provided
-        if artist and not _loose_contains(artist, song_artist):
-            continue
-
-        library_id = song.get("id", "")
-        display = f"{song_name} - {song_artist}"
-        return library_id, None, display
-
-    # 2. Fall back to catalog
-    catalog_songs = _search_catalog_songs(search_term, limit=5)
-    for song in catalog_songs:
-        attrs = song.get("attributes", {})
-        song_name = attrs.get("name", "")
-        song_artist = attrs.get("artistName", "")
-
-        # Partial match on name
-        if not _loose_contains(name, song_name):
-            continue
-        # Partial match on artist if provided
-        if artist and not _loose_contains(artist, song_artist):
-            continue
-
-        catalog_id = song.get("id", "")
-        display = f"{song_name} - {song_artist}"
-
-        # Cache for later lookups
-        cache = get_track_cache()
-        cache.set_track_metadata(
-            explicit="Yes" if attrs.get("contentRating") == "explicit" else "No",
-            catalog_id=catalog_id,
-            isrc=attrs.get("isrc") or None,
-            name=song_name,
-            artist=song_artist,
-            album=attrs.get("albumName", ""),
-        )
-
-        return None, catalog_id, display
+    # 2. Fall back to catalog. Apple can rank the album's version outside the
+    # first few results even when the search names it.
+    search_term = " ".join(filter(None, [name, artist, album]))
+    catalog_songs = _search_catalog_songs(search_term, limit=25 if album else 5)
+    song = _pick_song(catalog_songs, name, artist, album)
+    if song:
+        _cache_song_metadata(song)
+        return None, song.get("id", ""), _song_display(song["attributes"])
 
     return None, None, ""
 
@@ -5173,7 +5172,8 @@ def _playlist_add(
             for track_obj in names_list:
                 name = track_obj["name"]
                 track_artist = track_obj["artist"]
-                library_id, catalog_id, display = _find_track_id(name, track_artist)
+                track_album = track_obj.get("album", "")
+                library_id, catalog_id, display = _find_track_id(name, track_artist, track_album)
                 if library_id:
                     ids_list.append(library_id)
                     steps.append(f"Found in library: {display}")
@@ -5181,7 +5181,8 @@ def _playlist_add(
                     ids_list.append(catalog_id)
                     steps.append(f"Found in catalog: {display}")
                 else:
-                    steps.append(f"Could not find '{name}' in library or catalog")
+                    wanted = f"'{name}' on '{track_album}'" if track_album else f"'{name}'"
+                    steps.append(f"Could not find {wanted} in library or catalog")
 
         if not ids_list:
             # Check if UI fallback handled all tracks successfully

@@ -3210,7 +3210,9 @@ class TestPlaylistAddApiMode:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         monkeypatch.setattr(
-            server, "_find_track_id", lambda name, artist="": ("i.found1", None, f"{name} - Artist")
+            server,
+            "_find_track_id",
+            lambda name, artist="", album="": ("i.found1", None, f"{name} - Artist"),
         )
         # Duplicate check (empty)
         responses_lib.add(
@@ -3243,7 +3245,9 @@ class TestPlaylistAddApiMode:
         """API mode: name track not found anywhere -> 'Error: No tracks to add'."""
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
-        monkeypatch.setattr(server, "_find_track_id", lambda name, artist="": (None, None, ""))
+        monkeypatch.setattr(
+            server, "_find_track_id", lambda name, artist="", album="": (None, None, "")
+        )
         result = server._playlist_add("p.dest", "UnknownSong99")
         assert "Error" in result or "No tracks" in result
 
@@ -4826,7 +4830,7 @@ class TestPlaylistAddApiModeBranches:
         monkeypatch.setattr(
             server,
             "_find_track_id",
-            lambda name, artist="": (None, "1234567890", "Song A - Artist"),
+            lambda name, artist="", album="": (None, "1234567890", "Song A - Artist"),
         )
         # Add catalog ID to library
         responses_lib.add(
