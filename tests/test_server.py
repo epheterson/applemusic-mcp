@@ -5031,16 +5031,31 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert "Could not look up 'Hey Jude': library search failed: status 500" in result
 
     def test_failed_library_search_does_not_block_a_swap(self, rig):
+        rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         self._apple_says_owned(rig, "i.mine")
         timeout = requests.exceptions.ReadTimeout("Read timed out. (read timeout=30)")
         rig.http.get(f"{server.BASE_URL}/me/library/search", body=timeout)
+        new = {"id": "i.mine", "attributes": {**self.SONG, "albumName": "Satie"}}
+        rig.http.get(f"{server.BASE_URL}/me/library/songs/i.mine", json={"data": [new]})
+        test_playlist = {"id": "p.test", "attributes": {"name": "Test"}}
+        playlists = re.compile(r"https://[^/]+/v1/me/library/playlists(\?|$)")
+        rig.http.replace("GET", playlists, json={"data": [test_playlist]})
+        old = {"id": "i.old", "attributes": {"name": "Old"}}
+        tracks = re.compile(r"https://[^/]+/v1/me/library/playlists/p\.test/tracks")
+        rig.http.replace("GET", tracks, json={"data": [old]})
+        rig.http.get(tracks, json={"data": [old, new]})
+        removal = rig.http.delete(tracks, status=204)
 
         result = server.playlist(
-            action="add", playlist="p.test", track="Gymnopédie No. 1", auto_add=False
+            action="add",
+            playlist="p.test",
+            track="Gymnopédie No. 1",
+            album="Satie",
+            replace="Old",
+            auto_add=False,
         )
 
-        assert "library search failed" in result
-        assert server._add_landed(result)
+        assert removal.call_count == 1, result
 
     @pytest.mark.parametrize(
         "call",
