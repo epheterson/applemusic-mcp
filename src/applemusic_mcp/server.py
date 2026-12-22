@@ -2893,7 +2893,11 @@ def _add_to_library_api(catalog_ids: list[str], content_type: str = "songs") -> 
                 "expired. Re-run `applemusic-mcp login` or `applemusic-mcp login --dev`."
             )
         return False, f"API returned status {response.status_code}"
-    except (requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout) as e:
+    except (
+        requests.exceptions.ChunkedEncodingError,
+        requests.exceptions.ConnectionError,
+        requests.exceptions.ReadTimeout,
+    ) as e:
         never_connected = any(isinstance(arg, MaxRetryError) for arg in e.args)
         return False, str(e) if never_connected else _LIBRARY_ADD_UNANSWERED
     except Exception as e:

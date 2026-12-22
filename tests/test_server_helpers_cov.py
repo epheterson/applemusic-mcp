@@ -15,6 +15,7 @@ import applemusic_mcp.browser as _browser_module  # ensure module is loaded for 
 import pytest
 import requests
 import responses
+from urllib3.exceptions import MaxRetryError
 
 from applemusic_mcp import server
 
@@ -2553,7 +2554,8 @@ class TestAddToLibraryApiException:
 
     def test_exception_returns_error(self, mock_config_dir, mock_developer_token, mock_user_token):
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
-        with patch("requests.post", side_effect=ConnectionError("connection refused")):
+        refused = MaxRetryError(None, "/v1/me/library", "connection refused")
+        with patch("requests.post", side_effect=requests.exceptions.ConnectionError(refused)):
             ok, msg = server._add_to_library_api(["song123"])
         assert ok is False
         assert "connection refused" in msg

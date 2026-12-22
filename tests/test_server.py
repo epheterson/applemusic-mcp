@@ -4818,8 +4818,9 @@ class TestCatalogIdAddRespectsAutoAdd:
         [
             requests.exceptions.ReadTimeout(),
             requests.exceptions.ConnectionError(ProtocolError("Connection aborted.")),
+            requests.exceptions.ChunkedEncodingError(ProtocolError("Connection broken")),
         ],
-        ids=["timeout", "dropped"],
+        ids=["timeout", "dropped", "cut-off"],
     )
     def test_unanswered_library_add_is_reported_as_unconfirmed(self, error, playlist, rig):
         self._library_has(rig, "999999999")
