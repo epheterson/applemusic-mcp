@@ -2840,7 +2840,7 @@ def _find_track_id(name: str, artist: str = "") -> tuple[str | None, str | None,
         display = f"{song_name} - {song_artist}"
         return library_id, None, display
 
-    if not library_songs and amp_api.throttled_recently(rail=amp_api.API):
+    if amp_api.throttled_recently(rail=amp_api.API):
         return None, None, ""
 
     # 2. Fall back to catalog

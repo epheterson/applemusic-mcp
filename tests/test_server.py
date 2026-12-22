@@ -4998,10 +4998,12 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert {song["id"] for song in attached["data"]} == {"i.mine", "i.jude"}
         assert "Could not find 'Let It Be'" in result
 
-    @pytest.mark.parametrize("catalog", [{"status": 429}, {"json": {"results": {}}}])
-    def test_rate_limit_stops_the_name_lookups(self, catalog, rig):
-        library = rig.http.get(f"{server.BASE_URL}/me/library/search", status=429)
-        rig.http.replace("GET", f"{server.BASE_URL}/catalog/us/search", **catalog)
+    @pytest.mark.parametrize("limited", ["library", "catalog"])
+    def test_rate_limit_stops_the_name_lookups(self, limited, rig):
+        replies = {"library": {"json": {"results": {}}}, "catalog": {"json": {"results": {}}}}
+        replies[limited] = {"status": 429}
+        library = rig.http.get(f"{server.BASE_URL}/me/library/search", **replies["library"])
+        rig.http.replace("GET", f"{server.BASE_URL}/catalog/us/search", **replies["catalog"])
 
         result = server.playlist(action="add", playlist="p.test", track="Hey Jude,Let It Be,i.a")
 
