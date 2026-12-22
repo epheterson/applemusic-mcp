@@ -15,6 +15,7 @@ import time
 import unicodedata
 from dataclasses import dataclass
 from enum import Enum
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -61,8 +62,9 @@ APPLESCRIPT_AVAILABLE = asc.is_available()
 # Max characters for track listing output
 MAX_OUTPUT_CHARS = 50000
 
-# Minimum digits for a string to be considered a catalog ID (Apple IDs are 10 digits)
-MIN_CATALOG_ID_LENGTH = 9
+# Minimum digits for a string to be considered a catalog ID (new ones have 10,
+# songs from the early store 7 or 8)
+MIN_CATALOG_ID_LENGTH = 7
 
 
 class EntityType(Enum):
@@ -107,7 +109,7 @@ class FuzzyMatchResult:
     normalized_query: str  # The normalized query used for matching
     normalized_match: str  # The normalized matched name
     transformations: list[str]  # List of transformations applied
-    match_type: str  # "exact", "fuzzy", or "partial"
+    match_type: str  # "exact", "fuzzy", "fuzzy_partial", "partial" or "other_artist"
 
 
 @dataclass
@@ -197,6 +199,8 @@ def _format_fuzzy_match(fuzzy: FuzzyMatchResult | None) -> str:
         if fuzzy.transformations:
             trans_str = ", ".join(fuzzy.transformations)
             parts.append(f"   Transformations: {trans_str}")
+    elif fuzzy.match_type == "other_artist":
+        parts.append("   Match type: Title only, by a different artist")
 
     return "\n".join(parts)
 
@@ -1215,7 +1219,10 @@ def _platform_players() -> str:
     only options the user can use (native/safari are macOS-only; chrome is anywhere)."""
     if not capabilities.current().web:
         return "native"  # the web players are outside the permission level
-    return "native, safari, or chrome" if APPLESCRIPT_AVAILABLE else "chrome"
+    if not APPLESCRIPT_AVAILABLE:
+        return "chrome"
+    # Chrome needs Playwright, which a plain macOS install doesn't include.
+    return "native, safari, or chrome" if find_spec("playwright") else "native or safari"
 
 
 def _no_player_msg(engine_override: Optional[str] = None, for_queue: bool = False) -> str:
@@ -2088,7 +2095,7 @@ def _detect_id_type(id_str: str) -> str:
     """Detect the type of an Apple Music ID.
 
     ID patterns:
-    - Catalog: 9+ digits (e.g., "1440783617")
+    - Catalog: 7+ digits (e.g., "1440783617"; older songs have 7 or 8)
     - Library: starts with "i." (e.g., "i.ABC123XYZ")
     - Playlist: starts with "p." (e.g., "p.XYZ789ABC")
     - Persistent: 12+ hex chars (e.g., "ABC123DEF456")
@@ -2338,7 +2345,7 @@ def _detect_input_type(value: str) -> InputType:
     if value.startswith("l."):
         return InputType.ALBUM_ID
 
-    # Catalog IDs are 9+ digits (Apple uses 10-digit IDs)
+    # Catalog IDs are 7+ digits
     if value.isdigit() and len(value) >= MIN_CATALOG_ID_LENGTH:
         return InputType.CATALOG_ID
 
@@ -2564,7 +2571,7 @@ def _find_matching_catalog_song(
     Matching priority:
     1. Exact match (case-insensitive) on name, with artist filter
     2. Partial match (name in song_name), with artist filter
-    3. Fuzzy match on name only (relaxes artist constraint)
+    3. Match on name only (relaxes artist constraint), marked "other_artist"
 
     Args:
         name: Track name to search for
@@ -2609,6 +2616,17 @@ def _find_matching_catalog_song(
         matched, fuzzy_result = _fuzzy_match_entity(name, songs, song_name_extractor)
         if matched:
             _cache_song_metadata(matched)
+            # Often a cover or another song of the same name, so never call it exact.
+            # Not refused outright: Apple may list the artist in another script.
+            found = song_name_extractor(matched)
+            fuzzy_result = FuzzyMatchResult(
+                matched_name=found,
+                query=name,
+                normalized_query=name.lower(),
+                normalized_match=found.lower(),
+                transformations=fuzzy_result.transformations if fuzzy_result else [],
+                match_type="other_artist",
+            )
             return matched, None, fuzzy_result
 
     return None, "Not found in catalog", None
@@ -2916,6 +2934,7 @@ class _CatalogSong:
     name: str
     artist: str
     library_id: str  # empty when this edition isn't in the library
+    album: str = ""
 
     @property
     def label(self) -> str:
@@ -2977,7 +2996,12 @@ def _look_up_catalog_song(catalog_id: str) -> tuple[Optional[_CatalogSong], str]
             library_id, problem = _find_library_id(catalog_id, name)
             if problem:
                 return None, problem
-        return _CatalogSong(catalog_id, name, attrs.get("artistName", ""), library_id), ""
+        return (
+            _CatalogSong(
+                catalog_id, name, attrs.get("artistName", ""), library_id, attrs.get("albumName", "")
+            ),
+            "",
+        )
     except Exception as e:
         return None, f"Could not look up {catalog_id}: {_api_error(e)}"
 
@@ -3256,6 +3280,46 @@ def _unified_auto_search_to_playlist(
     return False, result, steps
 
 
+def _wait_for_local_sync(name: str, artist: str, album: str, start: float, steps: list[str]) -> bool:
+    """Wait for a song just added to the library to reach Music.app on this Mac.
+
+    ``start`` is when the waiting began, so several songs can share one budget; each
+    is still checked at least once. Nudges a slow sync once per call, noted in ``steps``.
+    With ``album``, only that edition counts, not another one already here."""
+    nudge_note = (
+        "Sync was slow, so I triggered Music's Update Cloud Library as a "
+        "last resort (brief Music.app flash) to kick the iCloud sync"
+    )
+    nudged = nudge_note in steps
+    while True:
+        if asc.find_library_track(name, artist, album)[0]:
+            return True
+        waited = time.monotonic() - start
+        if waited >= _SYNC_POLL_BUDGET_S:
+            return False
+        if not nudged and waited >= _SYNC_NUDGE_AFTER_S:
+            nudged = True
+            if asc.update_cloud_library()[0]:
+                steps.append(nudge_note)
+        time.sleep(_SYNC_POLL_INTERVAL_S)
+
+
+def _attach_edition(
+    playlist_name: str, name: str, artist: str, album: str, just_added: bool
+) -> tuple[bool, str, str]:
+    """Attach the library copy from this album. Returns (success, message, note).
+
+    A copy the user already owned may sit under an edited album name, so it falls
+    back to title and artist and the note says which album was used. A song added a
+    moment ago doesn't: the fallback would attach another edition instead (#95)."""
+    extra = {"album": album} if album else {}
+    ok, result = asc.add_track_to_playlist(playlist_name, name, artist or None, **extra)
+    if ok or just_added or not album or "Track not found" not in result:
+        return ok, result, ""
+    ok, result = asc.add_track_to_playlist(playlist_name, name, artist or None)
+    return ok, result, f" [listed under another album in Music.app: {result}]" if ok else ""
+
+
 def _auto_search_and_add_to_playlist(
     track_name: str,
     artist: str,
@@ -3383,21 +3447,7 @@ def _auto_search_and_add_to_playlist(
         # natural (usually fast) sync run, polling the LOCAL library; only as a LAST
         # RESORT — if it still hasn't landed after _SYNC_NUDGE_AFTER_S — nudge once to
         # kick a stuck sync. Capped so we never hold the caller past ~30s.
-        synced = False
-        nudged = False
-        start = time.monotonic()
-        while time.monotonic() - start < _SYNC_POLL_BUDGET_S:
-            if asc.find_library_track(found_name, found_artist or "")[0]:
-                synced = True
-                break
-            if not nudged and time.monotonic() - start >= _SYNC_NUDGE_AFTER_S:
-                nudged = True
-                if asc.update_cloud_library()[0]:
-                    steps.append(
-                        "Sync was slow, so I triggered Music's Update Cloud Library as a "
-                        "last resort (brief Music.app flash) to kick the iCloud sync"
-                    )
-            time.sleep(_SYNC_POLL_INTERVAL_S)
+        synced = _wait_for_local_sync(found_name, found_artist or "", "", time.monotonic(), steps)
         if synced:
             # Synced locally — attach via AppleScript, then verify. CRITICAL: the
             # `duplicate` add must happen AT MOST ONCE. A successful add whose verify
@@ -4937,6 +4987,9 @@ def _playlist_add(
         if ids_list:
             headers = get_headers()
 
+            # Look up every song and add the missing ones to the library first, so one
+            # wait for Apple's sync covers them all, then attach in the order asked.
+            to_attach = []  # (name, artist, album, just added to the library)
             for track_id in ids_list:
                 # Get track info from catalog or library
                 song = None
@@ -4948,7 +5001,7 @@ def _playlist_add(
                             break
                         errors.append(problem)
                         continue
-                    name, artist_name = song.name, song.artist
+                    name, artist_name, album_name = song.name, song.artist, song.album
                 else:
                     # Library ID - look up info
                     try:
@@ -4969,6 +5022,7 @@ def _playlist_add(
                     attrs = data[0].get("attributes", {})
                     name = attrs.get("name", "")
                     artist_name = attrs.get("artistName", "")
+                    album_name = attrs.get("albumName", "")
 
                 if not name:
                     errors.append(f"No name found for {track_id}")
@@ -4983,11 +5037,13 @@ def _playlist_add(
                     success, exists = asc.track_exists_in_playlist(
                         resolved.applescript_name, name, artist_name or None
                     )
-                    if success and exists:
+                    asked_twice = any((name, artist_name) == t[:2] for t in to_attach)
+                    if (success and exists) or asked_twice:
                         steps.append(f"Skipped duplicate: {name}")
                         continue
 
-                if song and not song.library_id:
+                just_added = bool(song and not song.library_id)
+                if just_added:
                     success, msg = _add_catalog_song_to_library(song)
                     if msg == _THROTTLED_REASON:
                         errors.append(_throttled_at_msg(track_id))
@@ -4996,8 +5052,12 @@ def _playlist_add(
                         errors.append(f"{song.label}: library add not confirmed: {msg}")
                         continue
                     added_to_library.append(song.label)
-                    # Wait a moment for library sync
-                    time.sleep(0.5)
+                to_attach.append((name, artist_name, album_name, just_added))
+
+            sync_start = time.monotonic()
+            for name, artist_name, album_name, just_added in to_attach:
+                if just_added:
+                    _wait_for_local_sync(name, artist_name, album_name, sync_start, steps)
 
                 # Add via AppleScript, then verify the track actually landed
                 # in the playlist. The AppleScript `duplicate` operation can
@@ -5005,43 +5065,36 @@ def _playlist_add(
                 # propagated, leaving us with a false-positive success. Other
                 # paths (_smart_as_add_track_to_playlist, _unified_auto_search_to_playlist)
                 # already verify; this API-by-name path was an audit miss.
-                success, result = asc.add_track_to_playlist(
-                    resolved.applescript_name, name, artist_name if artist_name else None
+                success, result, note = _attach_edition(
+                    resolved.applescript_name, name, artist_name, album_name, just_added
                 )
-                if not success and song and "Track not found" in result:
+                label = f"{name} - {artist_name}" if artist_name else name
+                if not success and "Track not found" in result:
                     errors.append(
                         f"{name}: not in Music.app on this Mac yet. Re-run this add in a moment "
-                        "to put it in the playlist. If it never shows up, Apple may not offer it."
+                        "to put it at the end of the playlist. If it never shows up, Apple may "
+                        "not offer it."
                     )
                 elif not success:
                     errors.append(_attach_error(name, result))
                 elif not verify:
-                    added.append(
-                        (f"{name} - {artist_name}" if artist_name else name) + " (via Music.app)"
-                    )
+                    added.append(f"{label} (via Music.app){note}")
                 elif _verify_track_in_playlist(
                     resolved.applescript_name, name, artist_name or None
                 ):
-                    added.append(
-                        (f"{name} - {artist_name}" if artist_name else name) + " (via Music.app)"
-                    )
+                    added.append(f"{label} (via Music.app){note}")
                 else:
                     # AppleScript reported success but verify says the track
                     # isn't in the playlist. Retry once to absorb iCloud
                     # library sync lag, then surface the failure clearly.
                     time.sleep(_VERIFY_DELAY_S)
-                    success2, result2 = asc.add_track_to_playlist(
-                        resolved.applescript_name,
-                        name,
-                        artist_name if artist_name else None,
+                    success2, result2, note = _attach_edition(
+                        resolved.applescript_name, name, artist_name, album_name, just_added
                     )
                     if success2 and _verify_track_in_playlist(
                         resolved.applescript_name, name, artist_name or None
                     ):
-                        added.append(
-                            (f"{name} - {artist_name}" if artist_name else name)
-                            + " (via Music.app)"
-                        )
+                        added.append(f"{label} (via Music.app){note}")
                     else:
                         errors.append(
                             f"{name}: AppleScript reported success but the track did not "
@@ -6533,6 +6586,12 @@ def _library_add(
             return
         attrs = song.get("attributes", {})
         catalog_id = song.get("id")
+        if fuzzy_result and fuzzy_result.match_type == "other_artist":
+            errors.append(
+                f"{name}: not found by {search_artist}. Closest is {attrs.get('name', name)} by "
+                f"{attrs.get('artistName', 'Unknown')}; if that's the one, add it by ID: {catalog_id}"
+            )
+            return
         success, msg = _add_to_library_api([catalog_id], "songs")
         if success:
             result_name = attrs.get("name", name)
@@ -7442,8 +7501,9 @@ def _catalog_match_tracks(
     """Dry-run: what would these names resolve to? Adds nothing.
 
     Reports the proposed catalog song per input plus how confident the match is
-    — ``exact`` (title matched outright), ``partial``/``fuzzy`` (the matcher had
-    to work for it, so it's worth a look), or ``id`` (already a catalog id, no
+    — ``exact`` (title matched outright, by the artist you named), ``partial``/``fuzzy``
+    (the matcher had to work for it, so it's worth a look), ``other_artist`` (the
+    title matched, but by someone else), or ``id`` (already a catalog id, no
     lookup needed). The ids come back ready to paste into ``playlist(action="add")``.
     """
     if not tracks.strip():
@@ -7557,9 +7617,9 @@ def _catalog_match_tracks(
     inexact = [m for m in matched if m["confidence"] not in ("exact", "id")]
     if inexact:
         lines.append(
-            f"\n!! {len(inexact)} match(es) were NOT an outright title match — check these "
-            "before adding. A missing apostrophe or a title without an artist can land on a "
-            "different act entirely, and one title often maps to several catalog editions:"
+            f"\n!! {len(inexact)} match(es) were NOT an outright title match by the artist "
+            "you asked for — check these before adding. A missing apostrophe or a title "
+            "without an artist can land on a different act entirely, and one title often maps to several catalog editions:"
         )
         lines.extend(f"   {m['input']!r} -> {m['name']} - {m['artist']}" for m in inexact)
     return "\n".join(lines)
@@ -10184,6 +10244,19 @@ def _format_queue(data: dict, limit: Optional[int] = None) -> str:
     return "\n".join(lines)
 
 
+def _queue_failed(msg: str) -> str:
+    """A failed queue call, with the way to play the same songs without a web player."""
+    out = f"Error: {msg}"
+    if APPLESCRIPT_AVAILABLE:
+        out += (
+            "\n\nThe Music app can play these without a web player: put them in a playlist with "
+            "playlist(action='create') and playlist(action='add'), then "
+            "playback(action='play', playlist=..., engine='native'). Songs not in the library "
+            "need auto_add=True, which adds them to it."
+        )
+    return out
+
+
 def _queue_after(wp, header: str, top_n: int = 6) -> str:
     """After a queue mutation, append the resulting Up Next (windowed to top_n) so
     the caller sees the effect without a follow-up `list` call. ``wp`` is the
@@ -10262,7 +10335,7 @@ def queue(
             )
         ok, msg = wp.queue_set(ids)
         if not ok:
-            return f"Error: {msg}"
+            return _queue_failed(msg)
         if misses:
             msg += f" (skipped, not found: {', '.join(misses)})"
         _set_active_playback(eng)
@@ -10273,7 +10346,7 @@ def queue(
             return _catalog_miss_reason(f"Error: '{track}' not found in catalog")
         ok, msg = wp.queue_play_next(cid) if action == "play_next" else wp.queue_play_later(cid)
         if not ok:
-            return f"Error: {msg}"
+            return _queue_failed(msg)
         _set_active_playback(eng)
         return _queue_after(wp, msg)
     if action == "remove":
@@ -10482,7 +10555,7 @@ def playback(
             out += "\n(pass engine='native' | 'safari' | 'chrome' to control a specific one)"
         tabs = (
             safari_player.music_tab_count()
-            if APPLESCRIPT_AVAILABLE and capabilities.current().web
+            if eng == "safari" and APPLESCRIPT_AVAILABLE and capabilities.current().web
             else 0
         )
         if tabs > 1:

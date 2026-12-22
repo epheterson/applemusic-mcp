@@ -2153,6 +2153,19 @@ def add_track_to_playlist(
             f'first track of library playlist 1 whose {" and ".join(fallback_conditions)}'
         )
 
+    if artist and album:
+        # "Story" also matches "Story (Reprise)" on the same album, so try the exact
+        # title there before the looser queries.
+        exact_query = (
+            f'first track of library playlist 1 whose name is "{safe_track}" '
+            f'and artist is "{safe_artist}" and album is "{safe_album}"'
+        )
+        track_query = f"""missing value
+            try
+                set targetTrack to {exact_query}
+            end try
+            if targetTrack is missing value then set targetTrack to {track_query}"""
+
     if fallback_query:
         script = f"""
     tell application "Music"
@@ -2487,8 +2500,8 @@ def play_playlist(playlist_name: str, shuffle: bool = False) -> tuple[bool, str]
     return success, output
 
 
-def find_library_track(name: str, artist: str = "") -> tuple[bool, str]:
-    """Direct lookup of a library track by name (+ optional artist), via the
+def find_library_track(name: str, artist: str = "", album: str = "") -> tuple[bool, str]:
+    """Direct lookup of a library track by name (+ optional artist, album), via the
     Music object model.
 
     Unlike :func:`search_library` (which runs Music's native ``search`` command
@@ -2504,6 +2517,8 @@ def find_library_track(name: str, artist: str = "") -> tuple[bool, str]:
     cond = _name_contains_clause(name)
     if artist:
         cond = f'{cond} and artist contains "{_escape_for_applescript(artist)}"'
+    if album:
+        cond = f'{cond} and album contains "{_escape_for_applescript(album)}"'
     ok, out = run_applescript(
         f"""
     tell application "Music"
@@ -2536,12 +2551,26 @@ def play_track(track_name: str, artist: Optional[str] = None) -> tuple[bool, str
     tell application "Music"
 {track_resolve}
         play targetTrack
-        return "Now playing: " & name of targetTrack & " by " & artist of targetTrack
+        set wanted to (name of targetTrack) & " by " & (artist of targetTrack)
+        repeat 15 times
+            try
+                if persistent ID of current track is persistent ID of targetTrack then
+                    return "Now playing: " & wanted
+                end if
+            end try
+            delay 0.2
+        end repeat
+        return "PENDING:" & wanted
     end tell
     """
     success, output = run_applescript(script)
     if output.startswith("ERROR:"):
         return False, output[6:]
+    if output.startswith("PENDING:"):
+        return True, (
+            f"Asked Music to play {output[8:]}, but it hasn't switched to it yet. "
+            "Check with playback(action='now_playing')."
+        )
     return success, output
 
 

@@ -182,7 +182,7 @@ def _stub_attach(monkeypatch, add_calls, verify):
         ),
     )
     monkeypatch.setattr(server.requests, "post", lambda *a, **k: _Resp(202, {}))
-    monkeypatch.setattr(server.asc, "find_library_track", lambda n, a: (True, {}))  # synced
+    monkeypatch.setattr(server.asc, "find_library_track", lambda n, a, alb: (True, {}))  # synced
     monkeypatch.setattr(
         server.amp_api, "resolve_playlist", lambda n, **k: {"id": "p.user", "canEdit": True}
     )

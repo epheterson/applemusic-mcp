@@ -27,6 +27,13 @@ def _empty_playlist_contents(monkeypatch):
     Default to an empty playlist; tests about the contents stub their own."""
     monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: [])
 
+
+@pytest.fixture(autouse=True)
+def _library_adds_sync_at_once(monkeypatch):
+    """A song just added to the library is in Music.app by the first check."""
+    monkeypatch.setattr(server.asc, "find_library_track", lambda n, a="", album="": (True, n))
+
+
 # ---------------------------------------------------------------------------
 # Token helpers
 # ---------------------------------------------------------------------------
@@ -4278,7 +4285,7 @@ class TestPlaylistAddAlbum:
         monkeypatch.setattr(server.asc, "add_track_to_playlist", lambda pl, n, a: (True, "ok"))
         monkeypatch.setattr(server, "_verify_track_in_playlist", lambda pl, n, a: True)
         monkeypatch.setattr(
-            server, "time", type("T", (), {"sleep": staticmethod(lambda s: None)})()
+            server, "time", type("T", (), {"sleep": staticmethod(lambda s: None), "monotonic": time.monotonic})()
         )
         # Catalog search for album
         responses_lib.add(
@@ -4367,7 +4374,7 @@ class TestPlaylistAddAlbum:
         monkeypatch.setattr(server.asc, "add_track_to_playlist", lambda pl, n, a: (True, "ok"))
         monkeypatch.setattr(server, "_verify_track_in_playlist", lambda pl, n, a: True)
         monkeypatch.setattr(
-            server, "time", type("T", (), {"sleep": staticmethod(lambda s: None)})()
+            server, "time", type("T", (), {"sleep": staticmethod(lambda s: None), "monotonic": time.monotonic})()
         )
         # Direct album tracks fetch by catalog ID
         responses_lib.add(
@@ -4569,7 +4576,7 @@ class TestPlaylistAddAlbum:
         monkeypatch.setattr(server.asc, "add_track_to_playlist", lambda pl, n, a: (True, "ok"))
         monkeypatch.setattr(server, "_verify_track_in_playlist", lambda pl, n, a: True)
         monkeypatch.setattr(
-            server, "time", type("T", (), {"sleep": staticmethod(lambda s: None)})()
+            server, "time", type("T", (), {"sleep": staticmethod(lambda s: None), "monotonic": time.monotonic})()
         )
         monkeypatch.setattr(
             server,
@@ -5809,7 +5816,7 @@ class TestPlaylistAddRemainingCoverage:
         self._base_monkeypatches(monkeypatch)
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         monkeypatch.setattr(
-            server, "time", type("T", (), {"sleep": staticmethod(lambda s: None)})()
+            server, "time", type("T", (), {"sleep": staticmethod(lambda s: None), "monotonic": time.monotonic})()
         )
         responses_lib.add(
             responses_lib.POST,
@@ -5841,7 +5848,7 @@ class TestPlaylistAddRemainingCoverage:
         self._base_monkeypatches(monkeypatch)
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         monkeypatch.setattr(
-            server, "time", type("T", (), {"sleep": staticmethod(lambda s: None)})()
+            server, "time", type("T", (), {"sleep": staticmethod(lambda s: None), "monotonic": time.monotonic})()
         )
         responses_lib.add(
             responses_lib.POST,
@@ -5890,7 +5897,7 @@ class TestPlaylistAddRemainingCoverage:
         self._base_monkeypatches(monkeypatch)
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         monkeypatch.setattr(
-            server, "time", type("T", (), {"sleep": staticmethod(lambda s: None)})()
+            server, "time", type("T", (), {"sleep": staticmethod(lambda s: None), "monotonic": time.monotonic})()
         )
         responses_lib.add(
             responses_lib.POST,
@@ -5962,7 +5969,7 @@ class TestPlaylistAddRemainingCoverage:
             },
         )
         monkeypatch.setattr(
-            server, "time", type("T", (), {"sleep": staticmethod(lambda s: None)})()
+            server, "time", type("T", (), {"sleep": staticmethod(lambda s: None), "monotonic": time.monotonic})()
         )
         # playlist ID "p.mypl" -> API mode
         # Track "i.libsong" is a library ID -> goes to library_ids directly
