@@ -43,6 +43,7 @@ dependencies = [
     { name = "pyjwt", extra = ["crypto"] },
     { name = "pyobjc-framework-quartz", marker = "sys_platform == 'darwin'" },
     { name = "requests" },
+    { name = "urllib3" },
 ]
 
 [package.optional-dependencies]
@@ -76,6 +77,7 @@ requires-dist = [
     { name = "requests", specifier = ">=2.31.0" },
     { name = "responses", marker = "extra == 'dev'", specifier = ">=0.23.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.1.0" },
+    { name = "urllib3", specifier = ">=2.0" },
 ]
 provides-extras = ["browser", "dev"]
 

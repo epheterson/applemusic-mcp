@@ -15,6 +15,7 @@ import applemusic_mcp.browser as _browser_module  # ensure module is loaded for 
 import pytest
 import requests
 import responses
+from urllib3.exceptions import MaxRetryError
 
 from applemusic_mcp import server
 
@@ -2551,12 +2552,22 @@ class TestFindTrackIdContinue:
 class TestAddToLibraryApiException:
     """server.py:2024-2025 — except branch when requests.post raises."""
 
-    def test_exception_returns_error(self, mock_config_dir, mock_developer_token, mock_user_token):
+    @pytest.mark.parametrize(
+        "error, reason",
+        [
+            (requests.exceptions.ConnectionError, "connection refused"),
+            (requests.exceptions.SSLError, "CERTIFICATE_VERIFY_FAILED"),
+        ],
+    )
+    def test_exception_returns_error(
+        self, error, reason, mock_config_dir, mock_developer_token, mock_user_token
+    ):
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
-        with patch("requests.post", side_effect=ConnectionError("connection refused")):
+        never_sent = error(MaxRetryError(None, "/v1/me/library", reason))
+        with patch("requests.post", side_effect=never_sent):
             ok, msg = server._add_to_library_api(["song123"])
         assert ok is False
-        assert "connection refused" in msg
+        assert reason in msg
 
 
 class TestSmartAsAddAllCandidatesFail:
@@ -3135,7 +3146,7 @@ class TestCatalogMatchTracks:
             server, "_find_matching_catalog_song", lambda n, a: (songs[n], None, None)
         )
         result = server.catalog(action="match", tracks="Yesterday, Help")
-        assert "playlist(action='add', playlist='<name>', track='111,222')" in result
+        assert "playlist(action='add', playlist='<name>', track='111,222', auto_add=True)" in result
 
     def test_caps_at_25_and_points_at_isrc(self, monkeypatch):
         """Uncapped, this action is a fresh way to recreate the #42 rate limit —
