@@ -2803,7 +2803,7 @@ def _search_library_songs(query: str, limit: int = 5) -> list[dict]:
 
 
 def _is_from_album(album: str, song_album: str) -> bool:
-    """Whether the song's album contains this name as whole words, give or take a possessive:
+    """Whether the song's album contains this name as whole words, with or without a possessive:
     "Sgt. Pepper" finds "Sgt. Pepper's Lonely Hearts Club Band"."""
     first, song_first = album.split()[:1], song_album.split()[:1]
     # Normalizing drops the symbols that name albums like "?" and "÷ (Deluxe)".
@@ -2812,11 +2812,13 @@ def _is_from_album(album: str, song_album: str) -> bool:
     wanted, found = _normalize_for_match(album), _normalize_for_match(song_album)
     if wanted.isdigit():  # past the first word, "1" is a volume or a year
         return found.split(" ")[0] == wanted
-    return not wanted or any(f" {name} " in f" {found} " for name in (wanted, f"{wanted}s"))
+    unpossessed = _normalize_for_match(re.sub(r"['’]s\b", "", song_album))
+    return not wanted or any(f" {wanted} " in f" {name} " for name in (found, unpossessed))
 
 
 def _pick_song(songs: list[dict], name: str, artist: str, album: str) -> dict | None:
-    """The first song with this title, artist, and album, preferring an exact album name."""
+    """The first song with this title, artist, and album. Given an album, an exact album name
+    wins, then an exact title, since a deluxe album can hold several takes of one song."""
     matches = []
     for song in songs:
         attrs = song.get("attributes", {})
@@ -2826,8 +2828,17 @@ def _pick_song(songs: list[dict], name: str, artist: str, album: str) -> dict | 
             and _is_from_album(album, attrs.get("albumName", ""))
         ):
             matches.append(song)
-    exact = [s for s in matches if album and _loose_equals(album, s["attributes"].get("albumName"))]
-    return next(iter(exact + matches), None)
+    if not album:
+        return matches[0] if matches else None
+
+    def exactness(song: dict) -> tuple[bool, bool]:
+        attrs = song["attributes"]
+        return (
+            _loose_equals(album, attrs.get("albumName")),
+            _loose_equals(name, attrs.get("name")),
+        )
+
+    return max(matches, key=exactness, default=None)
 
 
 def _song_display(attrs: dict) -> str:

@@ -4999,7 +4999,7 @@ class TestCatalogIdAddRespectsAutoAdd:
             ("÷", ["1", "÷ (Deluxe)"], 1),
             ("÷ (Deluxe)", ["Made In The A.M. (Deluxe Edition)"], None),
             ("?", ["1"], None),
-            ("V", ["NOW That's What I Call Music, Vol. 53"], None),
+            ("V", ["NOW That's What I Call Music, Vol. 53", "Vs."], None),
             ("1989", ["1989 (Taylor's Version)", "1989"], 1),
         ],
     )
@@ -5027,6 +5027,22 @@ class TestCatalogIdAddRespectsAutoAdd:
         [attached] = [json.loads(c.request.body) for c in rig.http.calls if c.request.body]
         assert [song["id"] for song in attached["data"]] == [f"i.{picked}"]
         assert f"Hey Jude - The Beatles ({versions[picked]})" in result
+
+    def test_album_with_several_takes_adds_the_plain_title(self, rig):
+        """In the order Apple's search lists them."""
+        takes = [
+            self._version(f"i.{n}", "Rumours (Super Deluxe Edition)", title)
+            for n, title in enumerate(["Dreams (Sessions, Roughs & Outtakes)", "Dreams"])
+        ]
+        rig.http.get(
+            f"{server.BASE_URL}/me/library/search",
+            json={"results": {"library-songs": {"data": takes}}},
+        )
+
+        server.playlist(action="add", playlist="p.test", track="Dreams", album="Rumours")
+
+        attached = [json.loads(c.request.body) for c in rig.http.calls if c.request.body]
+        assert attached == [{"data": [{"id": "i.1", "type": "library-songs"}]}]
 
     @pytest.mark.parametrize(
         "track, album, rank_by_title, rank_with_album",
