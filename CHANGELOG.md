@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.24.2] - 2026-12-21
+
+Adding songs by ID no longer touches your library unless you allow it. Thanks to [@brzzdev](https://github.com/brzzdev) for finding these and for [#99](https://github.com/epheterson/applemusic-mcp/pull/99) and [#100](https://github.com/epheterson/applemusic-mcp/pull/100).
+
+### Changed
+
+- **Adding by ID or album follows `auto_add`** ([#94](https://github.com/epheterson/applemusic-mcp/issues/94)). It's off by default, so songs you don't own are now skipped. Import scripts need `auto_add=True`.
+
+### Fixed
+
+- **Library adds are reported** in the output and audit log when adding by ID, even if the playlist add then fails.
+- **A rate limit stops the batch** and names the ID it stopped at.
+- **Swapping a song** keeps the old one unless the new one is confirmed.
+- **Adding by playlist ID on macOS** stops when it can't check for duplicates, instead of adding anyway ([#96](https://github.com/epheterson/applemusic-mcp/issues/96)).
+- **Running the tests** no longer deletes test-named playlists from your Music library ([#98](https://github.com/epheterson/applemusic-mcp/issues/98)).
+
 ## [0.24.1] - 2026-12-10
 
 You can favorite an artist, the red star in Music's All Artists. Thanks to [@patrickduganbrain](https://github.com/patrickduganbrain) for [#92](https://github.com/epheterson/applemusic-mcp/issues/92).
