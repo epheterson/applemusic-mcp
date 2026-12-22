@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 import applemusic_mcp.server as server
 
 # -- HIGH: destructive web ops must not destroy the wrong playlist ----------
@@ -105,6 +107,37 @@ def test_playlist_add_api_dedup(monkeypatch):
     out = server._playlist_add_api("Mix", "123")  # already present
     assert "items" not in calls  # add_tracks NOT called — de-duped
     assert "already in the playlist" in out.lower()
+
+
+@pytest.mark.parametrize(
+    "track, allow_duplicates, sent",
+    [
+        ("i.owned", False, []),
+        ("i.new,i.new", False, ["i.new"]),
+        ("1110000001,i.new", False, ["i.new"]),
+        ("i.new,1110000001", False, ["i.new"]),
+        ("Rosanna,i.new", False, ["1110000001"]),
+        ("i.owned,i.new,i.new", True, ["i.owned", "i.new", "i.new"]),
+        ("Rosanna,Rosanna", True, ["1110000001", "1110000001"]),
+    ],
+)
+def test_playlist_add_api_dedups_by_library_id(track, allow_duplicates, sent, monkeypatch):
+    in_playlist = {"relationship_id": "i.owned", "catalog_id": "123", "name": "Africa"}
+    rosanna = {"id": "i.new", "catalog_id": "1110000001", "name": "Rosanna", "artist": "Toto"}
+    monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: [in_playlist])
+    monkeypatch.setattr(server.amp_api, "search_library_songs", lambda q, n=25: [rosanna])
+    monkeypatch.setattr(
+        server,
+        "_look_up_catalog_song",
+        lambda cid: (types.SimpleNamespace(library_id="i.new"), ""),
+    )
+    posted = []
+    monkeypatch.setattr(
+        server.amp_api, "add_tracks", lambda pid, items: posted.extend(items) or (True, "")
+    )
+    out = server._playlist_add_api("p.1", track, allow_duplicates=allow_duplicates, auto_add=False)
+    assert [i[0] if isinstance(i, tuple) else i for i in posted] == sent
+    assert ("already in the playlist" in out) is not allow_duplicates
 
 
 def test_playlist_add_api_auto_add_off_skips_catalog(monkeypatch):
@@ -346,8 +379,6 @@ def test_confirm_swap_track_requires_exact_name(monkeypatch):
 def test_get_config_dir_raises_clean_error(monkeypatch):
     """An unwritable APPLEMUSIC_MCP_HOME (or root-owned mount) should give an
     actionable message, not a raw OSError traceback."""
-    import pytest
-
     import applemusic_mcp.auth as auth
 
     def boom(*a, **k):

@@ -1738,8 +1738,9 @@ def _playlist_add_api(
                 msg += " To add without checking for duplicates, pass allow_duplicates=True."
             return msg
         for t in current:
-            if t.get("catalog_id"):
-                existing_ids.add(str(t["catalog_id"]))
+            existing_ids.update(
+                str(t[key]) for key in ("catalog_id", "relationship_id") if t.get(key)
+            )
             if t.get("name"):
                 existing_names.add(t["name"].strip().lower())
 
@@ -1748,16 +1749,18 @@ def _playlist_add_api(
     errors: list[str] = []
     skipped: list[str] = []
 
-    def _dup(cid: str = "", nm: str = "") -> bool:
-        return bool(
-            (cid and str(cid) in existing_ids) or (nm and nm.strip().lower() in existing_names)
+    def _dup(*song_ids: Optional[str], nm: str = "") -> bool:
+        if allow_duplicates:
+            return False
+        return any(str(i) in existing_ids for i in song_ids) or bool(
+            nm and nm.strip().lower() in existing_names
         )
 
     for r in _resolve_track(track, artist):
         if r.error:
             errors.append(r.error)
         elif r.input_type == InputType.CATALOG_ID:
-            if _dup(cid=r.value):
+            if _dup(r.value):
                 skipped.append(f"track {r.value} (already in the playlist)")
                 continue
             if not auto_add:
@@ -1771,14 +1774,22 @@ def _playlist_add_api(
                 if not song.library_id:
                     skipped.append(_not_in_library_msg(song))
                     continue
+                if _dup(song.library_id):
+                    skipped.append(f"track {r.value} (already in the playlist)")
+                    continue
                 items.append((song.library_id, "library-songs"))
+                existing_ids.add(song.library_id)
             else:
                 items.append(r.value)
             added_names.append(f"track {r.value}")
             existing_ids.add(str(r.value))
         elif r.input_type == InputType.LIBRARY_ID:
+            if _dup(r.value):
+                skipped.append(f"library track {r.value} (already in the playlist)")
+                continue
             items.append((r.value, "library-songs"))
             added_names.append(f"library track {r.value}")
+            existing_ids.add(r.value)
         elif r.input_type in (InputType.NAME, InputType.JSON_OBJECT):
             q = f"{r.value} {r.artist or artist}".strip()
             # auto_add controls whether a name NOT already in your library is pulled
@@ -1817,14 +1828,13 @@ def _playlist_add_api(
                         errors.append(_THROTTLED_REASON)
                         break
                     errors.append(f"{r.value}: not found in catalog")
-            elif _dup(cid=hit.get("id"), nm=hit.get("name")):
+            elif _dup(hit.get("id"), hit.get("library_id"), nm=hit.get("name")):
                 skipped.append(f"{hit.get('name')} - {hit.get('artist')} (already in the playlist)")
             else:
                 cid = hit.get("id")
                 items.append(cid if cid else (hit.get("library_id"), "library-songs"))
                 added_names.append(f"{hit.get('name')} - {hit.get('artist')}")
-                if cid:
-                    existing_ids.add(str(cid))
+                existing_ids.update(str(i) for i in (cid, hit.get("library_id")) if i)
                 existing_names.add((hit.get("name") or "").strip().lower())
         else:
             errors.append(f"{r.value}: unsupported id type for add")
@@ -4591,6 +4601,7 @@ def _playlist_add_preview(
                     would_skip.append(_not_in_library_msg(catalog_song))
                     continue
             would_add.append({"input": r.value, "id": r.value, "confidence": "id"})
+            existing_ids.add(str(r.value))
             continue
         if r.input_type not in (InputType.NAME, InputType.JSON_OBJECT):
             problems.append(f"{r.raw or r.value}: {r.input_type.value} can't be name-matched")
@@ -4613,12 +4624,13 @@ def _playlist_add_preview(
                 )
                 continue
             name = libs[0].get("name", r.value)
-            cid = libs[0].get("catalog_id") or ""
+            cid = libs[0].get("catalog_id") or libs[0].get("id", "")
             if not allow_duplicates and (
                 (cid and str(cid) in existing_ids) or name.strip().lower() in existing_names
             ):
                 would_skip.append(f"{name} - {libs[0].get('artist', '')} (already in {dest!r})")
                 continue
+            existing_ids.add(str(cid))
             would_add.append(
                 {
                     "input": r.value,
@@ -4646,6 +4658,7 @@ def _playlist_add_preview(
         ):
             would_skip.append(f"{name} - {attrs.get('artistName', '')} (already in {dest!r})")
             continue
+        existing_ids.add(str(cid))
         would_add.append(
             {
                 "input": r.value,
@@ -4692,7 +4705,7 @@ def _playlist_add_preview(
         lines.append("\nallow_duplicates=True — duplicates are NOT being filtered out.")
     if not dup_known:
         lines.append(
-            "\nNote: couldn't read the playlist's current contents, so duplicates "
+            "\nNote: couldn't read the playlist's current contents, so songs already in it "
             "aren't accounted for above."
         )
     inexact = [m for m in would_add if m["confidence"] not in ("exact", "id")]
@@ -5259,6 +5272,15 @@ def _playlist_add(
 
         if not library_ids:
             return "Error: No valid library IDs to add\n" + "\n".join(steps)
+
+        if not allow_duplicates:
+            unique_ids = []
+            for lib_id in library_ids:
+                if lib_id in unique_ids:
+                    steps.append(f"Skipped duplicate: {track_info.get(lib_id, lib_id)}")
+                    continue
+                unique_ids.append(lib_id)
+            library_ids = unique_ids
 
         # Check for duplicates
         if existing:

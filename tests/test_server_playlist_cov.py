@@ -3202,6 +3202,47 @@ class TestPlaylistAddApiMode:
         result = server._playlist_add("p.dest", "i.libsong1")
         assert "Added" in result or "track" in result.lower() or "Verified" in result
 
+    @pytest.mark.parametrize(
+        "track, allow_duplicates, sent",
+        [
+            ("i.libsong1,i.libsong2,i.libsong1", False, ["i.libsong1", "i.libsong2"]),
+            ("1234567890,i.libsong1", False, ["i.libsong1"]),
+            ("i.libsong1,i.libsong1", True, ["i.libsong1", "i.libsong1"]),
+        ],
+    )
+    @responses_lib.activate
+    def test_api_mode_song_listed_twice(
+        self,
+        mock_config_dir,
+        mock_developer_token,
+        mock_user_token,
+        monkeypatch,
+        track,
+        allow_duplicates,
+        sent,
+    ):
+        _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
+        tracks_url = "https://api.music.apple.com/v1/me/library/playlists/p.dest/tracks"
+        responses_lib.add(responses_lib.GET, tracks_url, json={"data": []})
+        responses_lib.add(responses_lib.POST, tracks_url, status=204)
+        responses_lib.add(
+            responses_lib.GET,
+            "https://api.music.apple.com/v1/catalog/us/songs/1234567890",
+            json={
+                "data": [
+                    {
+                        "attributes": {"name": "Hey Jude", "artistName": "The Beatles"},
+                        "relationships": {"library": {"data": [{"id": "i.libsong1"}]}},
+                    }
+                ]
+            },
+        )
+        result = server._playlist_add("p.dest", track, allow_duplicates=allow_duplicates)
+        posts = [c.request for c in responses_lib.calls if c.request.method == "POST"]
+        assert [song["id"] for song in json.loads(posts[0].body)["data"]] == sent
+        assert f"Added {len(sent)} track(s)" in result
+        assert ("Skipped duplicate" in result) is not allow_duplicates
+
     @responses_lib.activate
     def test_api_mode_with_name_track_library_found(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
@@ -6217,7 +6258,7 @@ class TestPlaylistAddDryRun:
         result = server.playlist(
             action="add", playlist="My Playlist", track="Anything", dry_run=True
         )
-        assert "duplicates aren't accounted for" in result
+        assert "songs already in it aren't accounted for" in result
 
     def test_does_not_claim_to_predict_the_write(self, monkeypatch):
         """On macOS the attach can't be known without doing the library add first."""
@@ -6458,6 +6499,32 @@ class TestDryRunFidelity:
         assert "Would add" in result
         assert "Would skip" not in result
         assert "duplicates are NOT being filtered out" in result
+
+    @pytest.mark.parametrize(
+        "track, auto_add",
+        [
+            ("1110000001,1110000001", True),
+            ("Yesterday,Yesterday", False),
+            ("Yesterday,Yesterday", True),
+            ("My Demo,My Demo", False),
+        ],
+    )
+    def test_song_listed_twice_is_added_once(self, track, auto_add, monkeypatch):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+        song = {"name": "Yesterday", "artistName": "The Beatles"}
+        self._preview_stub(
+            monkeypatch,
+            lib=[
+                {"id": "i.a", "catalog_id": "1110000001", "name": "Yesterday"},
+                {"id": "i.b", "catalog_id": "", "name": "My Demo"},
+            ],
+            catalog={"id": "1110000001", "attributes": song},
+        )
+        result = server.playlist(
+            action="add", playlist="P", track=track, dry_run=True, auto_add=auto_add
+        )
+        assert "Would add (1)" in result
+        assert "Would skip (1)" in result
 
     def test_reports_truncation_instead_of_silently_capping(self, monkeypatch):
         """Silent truncation reads as 'that's everything'."""
