@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import requests
+from urllib3.exceptions import MaxRetryError
 
 # mcp 2.0 (2026-07-28) renamed the module and the class; everything we use of it
 # — the constructor's positional name, `.tool(annotations=...)`, `.resource(uri)`,
@@ -2849,7 +2850,7 @@ def _find_track_id(name: str, artist: str = "") -> tuple[str | None, str | None,
     return None, None, ""
 
 
-_LIBRARY_ADD_TIMED_OUT = "Apple didn't reply in time, so the add may have gone through"
+_LIBRARY_ADD_UNANSWERED = "Apple's reply never arrived, so the add may have gone through"
 
 
 def _add_to_library_api(catalog_ids: list[str], content_type: str = "songs") -> tuple[bool, str]:
@@ -2892,8 +2893,9 @@ def _add_to_library_api(catalog_ids: list[str], content_type: str = "songs") -> 
                 "expired. Re-run `applemusic-mcp login` or `applemusic-mcp login --dev`."
             )
         return False, f"API returned status {response.status_code}"
-    except requests.exceptions.ReadTimeout:
-        return False, _LIBRARY_ADD_TIMED_OUT
+    except (requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout) as e:
+        never_connected = any(isinstance(arg, MaxRetryError) for arg in e.args)
+        return False, str(e) if never_connected else _LIBRARY_ADD_UNANSWERED
     except Exception as e:
         return False, str(e)
 
@@ -2976,7 +2978,7 @@ def _not_in_library_msg(song: _CatalogSong) -> str:
 
 def _add_catalog_song_to_library(song: _CatalogSong) -> tuple[bool, str]:
     success, msg = _add_to_library_api([song.catalog_id])
-    if success or msg == _LIBRARY_ADD_TIMED_OUT:
+    if success or msg == _LIBRARY_ADD_UNANSWERED:
         track = song.label if success else f"{song.label} (not confirmed: {msg})"
         audit_log.log_action("add_to_library", {"tracks": [track], "method": "api"})
     return success, msg

@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 import responses
+from urllib3.exceptions import ProtocolError
 
 from applemusic_mcp import server
 
@@ -4812,11 +4813,17 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert "ADD TO LIBRARY: 1 track(s)" in server.config(action="audit-log")
 
     @pytest.mark.parametrize("playlist", ["Test", "p.test"])
-    def test_timed_out_library_add_is_reported_as_unconfirmed(self, playlist, rig):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            requests.exceptions.ReadTimeout(),
+            requests.exceptions.ConnectionError(ProtocolError("Connection aborted.")),
+        ],
+        ids=["timeout", "dropped"],
+    )
+    def test_unanswered_library_add_is_reported_as_unconfirmed(self, error, playlist, rig):
         self._library_has(rig, "999999999")
-        rig.http.replace(
-            "POST", f"{server.BASE_URL}/me/library", body=requests.exceptions.ReadTimeout()
-        )
+        rig.http.replace("POST", f"{server.BASE_URL}/me/library", body=error)
 
         result = server.playlist(action="add", playlist=playlist, track="1095574708", auto_add=True)
 
