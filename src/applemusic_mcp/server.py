@@ -1432,8 +1432,8 @@ _SESSION_THROTTLED_MSG = f"Error: {_THROTTLED_REASON}"
 
 def _throttled_at_msg(track_id: str) -> str:
     return (
-        f"Stopped at {track_id}: it and anything after it were not added to the playlist. "
-        f"{_THROTTLED_REASON}"
+        f"Stopped at {track_id}: it and anything still waiting after it were not added "
+        f"to the playlist. {_THROTTLED_REASON}"
     )
 
 
@@ -1879,12 +1879,17 @@ def _playlist_add_api(
                 continue
             if str(it) not in after:
                 dropped.append(nm)
-    outcome = (
-        "(in your library and the playlist, via the Apple Music web API)"
-        if after
-        else "(accepted by Apple but not confirmed yet, via the Apple Music web API)"
-    )
-    landed = [f"{n} {outcome}" for n in added_names if n not in dropped]
+    landed = []
+    for it, nm in zip(items, added_names):
+        if nm in dropped:
+            continue
+        if isinstance(it, tuple):
+            outcome = "(accepted by Apple, not checked, via the Apple Music web API)"
+        elif after:
+            outcome = "(in your library and the playlist, via the Apple Music web API)"
+        else:
+            outcome = "(accepted by Apple but not confirmed yet, via the Apple Music web API)"
+        landed.append(f"{nm} {outcome}")
 
     # Surface the playlist fuzzy match (parity with the native path) so the user
     # knows if "Rock" landed in "Rock & Roll Classics".
@@ -2898,8 +2903,12 @@ def _add_to_library_api(catalog_ids: list[str], content_type: str = "songs") -> 
         requests.exceptions.ConnectionError,
         requests.exceptions.ReadTimeout,
     ) as e:
-        never_connected = any(isinstance(arg, MaxRetryError) for arg in e.args)
-        return False, str(e) if never_connected else _LIBRARY_ADD_UNANSWERED
+        # Any other TLS error can come after Apple has read the request.
+        never_sent = "CERTIFICATE_VERIFY_FAILED" in str(e) or (
+            any(isinstance(arg, MaxRetryError) for arg in e.args)
+            and not isinstance(e, requests.exceptions.SSLError)
+        )
+        return False, str(e) if never_sent else _LIBRARY_ADD_UNANSWERED
     except Exception as e:
         return False, str(e)
 
@@ -5152,7 +5161,8 @@ def _playlist_add(
                     steps.append(f"  Warning: {_throttled_at_msg(track_id)}")
                     break
                 if not library_id:
-                    steps.append(f"  Warning: could not find '{song.name}' in library after adding")
+                    reason = problem or f"could not find '{song.name}' in library after adding"
+                    steps.append(f"  Warning: {reason}")
                     continue
 
             library_ids.append(library_id)
@@ -5809,12 +5819,12 @@ def _add_landed(result: str) -> bool:
     native AppleScript truth and emit honest failure strings; we read them strictly."""
     low = result.lower()
     fail_markers = (
+        "but not confirmed yet",
         "could not confirm",
         "couldn't confirm",
         "did not persist",
         "error",
-        "not added",
-        "not confirmed",
+        "library add not confirmed",
         "not found",
         "nothing added",
         "re-run",
@@ -5822,6 +5832,7 @@ def _add_landed(result: str) -> bool:
         "revert",
         "skipped",
         "syncing",
+        "were not added",
     )
     if any(m in low for m in fail_markers):
         return False

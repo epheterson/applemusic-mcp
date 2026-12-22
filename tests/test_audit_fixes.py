@@ -281,6 +281,7 @@ def test_swap_aborts_when_strict_confirm_fails(monkeypatch):
 
 def test_add_landed_is_conservative():
     assert server._add_landed("Added X to Y (via Music.app)") is True
+    assert server._add_landed("Added 1 track(s) to 'Not Added Yet':\n  + Not Confirmed") is True
     for bad in [
         "Error: nope",
         "Added 0 track(s) to 'P':\n\n⚠️ 1 track(s) were NOT added",

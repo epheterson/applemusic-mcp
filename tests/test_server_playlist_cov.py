@@ -4649,6 +4649,8 @@ class TestPlaylistAddIdsAppleScriptMode:
         )
         # Track exists in playlist -> skip
         monkeypatch.setattr(server.asc, "track_exists_in_playlist", lambda pl, n, a: (True, True))
+        attach = MagicMock()
+        monkeypatch.setattr(server.asc, "add_track_to_playlist", attach)
         monkeypatch.setattr(
             server,
             "get_user_preferences",
@@ -4663,6 +4665,8 @@ class TestPlaylistAddIdsAppleScriptMode:
         _library_search_finds_nothing()
         result = server._playlist_add("My PL", "1234567890", auto_add=True)
         assert "Skipped duplicate: Hey Jude" in result
+        assert not attach.called
+        assert "POST" not in [c.request.method for c in responses_lib.calls]
 
     @responses_lib.activate
     def test_catalog_id_add_fails(
@@ -4866,6 +4870,7 @@ class TestPlaylistAddApiModeBranches:
         )
         result = server._playlist_add("p.dest", "i.libsong1")
         assert "Skipped duplicate" in result
+        assert "POST" not in [c.request.method for c in responses_lib.calls]
 
     @responses_lib.activate
     def test_api_mode_exception_handler(

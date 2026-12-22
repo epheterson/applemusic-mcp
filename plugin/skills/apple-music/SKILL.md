@@ -655,7 +655,7 @@ Resolve the whole list first, show the proposed matches with a confidence marker
 fuzzy), and only write once they've been reviewed — never interleave "search, then add"
 per track. Via the tool: `catalog(action="resolve", tracks=..., format="json")`, which adds
 nothing and returns `ids` ready for `playlist(action="add", auto_add=True)`, which also adds
-IDs not in the library to it (with `auto_add` off they are skipped) — or
+IDs you don't have to your library (with `auto_add` off they are skipped) — or
 `playlist(action="add", ..., dry_run=True)` to preview against a specific playlist,
 which also diffs against what's already in it. Note this costs one request
 per track (Apple has no batch title+artist endpoint), so it is *not* a rate-limit fix —

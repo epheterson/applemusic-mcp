@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 import responses
-from urllib3.exceptions import ProtocolError
+from urllib3.exceptions import MaxRetryError, ProtocolError
 
 from applemusic_mcp import server
 
@@ -4809,6 +4809,8 @@ class TestCatalogIdAddRespectsAutoAdd:
         )
 
         assert len(self._writes(rig)) == 1
+        assert rig.asc.add_track_to_playlist.called
+        assert "not in Music.app on this Mac yet" in result
         assert "Added to your library" in result
         assert "ADD TO LIBRARY: 1 track(s)" in server.config(action="audit-log")
 
@@ -4819,8 +4821,9 @@ class TestCatalogIdAddRespectsAutoAdd:
             requests.exceptions.ReadTimeout(),
             requests.exceptions.ConnectionError(ProtocolError("Connection aborted.")),
             requests.exceptions.ChunkedEncodingError(ProtocolError("Connection broken")),
+            requests.exceptions.SSLError(MaxRetryError(None, "/", "record layer failure")),
         ],
-        ids=["timeout", "dropped", "cut-off"],
+        ids=["timeout", "dropped", "cut-off", "tls"],
     )
     def test_unanswered_library_add_is_reported_as_unconfirmed(self, error, playlist, rig):
         self._library_has(rig, "999999999")
@@ -4841,20 +4844,30 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert attached == [{"data": [{"id": "i.1095574708", "type": "library-songs"}]}]
 
     @pytest.mark.parametrize(
-        "reread, logged",
+        "track, reread, logged",
         [
-            ([{"catalog_id": "1095574708"}], "in your library and the playlist"),
-            ([], "accepted by Apple but not confirmed yet"),
+            (
+                "1095574708",
+                [{"catalog_id": "1095574708"}],
+                "track 1095574708 (in your library and the playlist",
+            ),
+            ("1095574708", [], "track 1095574708 (accepted by Apple but not confirmed yet"),
+            (
+                "i.abc123",
+                [{"catalog_id": "1095574708"}],
+                "library track i.abc123 (accepted by Apple, not checked",
+            ),
         ],
+        ids=["confirmed", "lagging", "library-id"],
     )
-    def test_off_macos_add_is_in_the_audit_log(self, reread, logged, rig):
+    def test_off_macos_add_is_in_the_audit_log(self, track, reread, logged, rig):
         rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         reads = iter([[], reread])
         rig.monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: next(reads))
 
-        server.playlist(action="add", playlist="p.test", track="1095574708", auto_add=True)
+        server.playlist(action="add", playlist="p.test", track=track, auto_add=True)
 
-        assert f"track 1095574708 ({logged}" in server.config(action="audit-log")
+        assert logged in server.config(action="audit-log")
 
     @pytest.mark.parametrize(
         "playlist, macos", [("Test", True), ("p.test", True), ("p.test", False)]
