@@ -5081,11 +5081,11 @@ class TestCatalogIdAddRespectsAutoAdd:
     @pytest.mark.parametrize(
         "auto_add, dry_run, url",
         [
+            (True, True, f"{server.BASE_URL}/catalog/us/search"),
             (False, False, f"{server.amp_api.AMP}/me/library/search"),
             (False, True, f"{server.amp_api.AMP}/me/library/search"),
-            (True, True, f"{server.BASE_URL}/catalog/us/search"),
         ],
-        ids=["library-add", "library-preview", "catalog-preview"],
+        ids=["catalog-preview", "library-add", "library-preview"],
     )
     def test_rate_limit_stops_the_searches_off_macos(self, auto_add, dry_run, url, rig):
         rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)

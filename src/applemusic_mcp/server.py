@@ -1814,7 +1814,7 @@ def _playlist_add_api(
                 continue
             if hit is None:
                 # A rate-limited search returns EMPTY, not an error — reporting
-                # "not found in catalog" here is how a throttle silently becomes
+                # the song as missing here is how a throttle silently becomes
                 # a run full of false negatives (#42). Name the real cause, and
                 # stop resolving: more requests inside Apple's rolling window
                 # only push the recovery further out.
@@ -1930,7 +1930,6 @@ def _playlist_add_api(
 
 
 def _search_or_empty(search, *args) -> list[dict]:
-    """Run a song search, treating a failure as no results."""
     try:
         return search(*args)
     except amp_api.SearchError:
