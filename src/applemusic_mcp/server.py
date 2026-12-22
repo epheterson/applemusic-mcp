@@ -2803,15 +2803,20 @@ def _search_library_songs(query: str, limit: int = 5) -> list[dict]:
 
 
 def _is_from_album(album: str, song_album: str) -> bool:
-    """Whether the album's whole words appear in the song's album, so "1" isn't in "1967-1970"."""
-    words = _normalize_for_match(album)
-    if not words:  # an album named only in symbols, like "÷"
-        return album.strip() in song_album
-    return f" {words} " in f" {_normalize_for_match(song_album)} "
+    """Whether the song's album contains this name from the start of a word, so "Sgt. Pepper"
+    finds "Sgt. Pepper's Lonely Hearts Club Band" but "1" doesn't find "1967-1970"."""
+    # Normalizing drops the symbols that tell "÷ (Deluxe)" from "+ (Deluxe)".
+    symbols = {c for c in album if unicodedata.category(c) in ("Sm", "So")}
+    if not symbols <= set(song_album):
+        return False
+    wanted, found = _normalize_for_match(album), _normalize_for_match(song_album)
+    if wanted.isdigit():  # past the first word, "1" is a volume or a year
+        return found.split(" ")[0] == wanted
+    return f" {wanted}" in f" {found}"
 
 
 def _pick_song(songs: list[dict], name: str, artist: str, album: str) -> dict | None:
-    """The first song with this title, artist and album, preferring an exact album name."""
+    """The first song with this title, artist, and album, preferring an exact album name."""
     matches = []
     for song in songs:
         attrs = song.get("attributes", {})
@@ -2821,11 +2826,8 @@ def _pick_song(songs: list[dict], name: str, artist: str, album: str) -> dict | 
             and _is_from_album(album, attrs.get("albumName", ""))
         ):
             matches.append(song)
-    if album:
-        for song in matches:
-            if _loose_equals(album, song["attributes"].get("albumName", "")):
-                return song
-    return matches[0] if matches else None
+    exact = [s for s in matches if album and _loose_equals(album, s["attributes"].get("albumName"))]
+    return next(iter(exact + matches), None)
 
 
 def _song_display(attrs: dict) -> str:
@@ -4524,6 +4526,7 @@ def _playlist_add_preview(
     auto_add: Optional[bool] = None,
     allow_duplicates: bool = False,
     replace: str = "",
+    album: str = "",
 ) -> str:
     """``dry_run=True``: what would this add put in the playlist? Writes nothing.
 
@@ -4689,6 +4692,8 @@ def _playlist_add_preview(
         lines.append("\nauto_add=True — songs not in your library would be added to it too.")
     if allow_duplicates:
         lines.append("\nallow_duplicates=True — duplicates are NOT being filtered out.")
+    if album:
+        lines.append(f"\nNote: this preview ignores album={album!r}, so the versions may differ.")
     if not dup_known:
         lines.append(
             "\nNote: couldn't read the playlist's current contents, so duplicates "
@@ -5915,10 +5920,14 @@ def _add_landed(result: str) -> bool:
     really in the playlist. Used to gate a transactional swap's destructive remove:
     any doubt → False (keep the old track). The add helpers already verify against
     native AppleScript truth and emit honest failure strings; we read them strictly."""
-    low = result.lower()
+    # A "Found in" line is never a failure, but its album can hold a marker ("Reign of Terror").
+    low = "\n".join(
+        line for line in result.lower().splitlines() if not line.startswith("found in ")
+    )
     fail_markers = (
         "but not confirmed yet",
         "could not confirm",
+        "could not find",
         "couldn't check it for duplicates",
         "couldn't confirm",
         "did not persist",
@@ -6063,7 +6072,7 @@ def playlist(
         # preview a swap got a real add AND a real delete.
         if dry_run:
             return _playlist_add_preview(
-                playlist, track, artist, auto_add, allow_duplicates, replace
+                playlist, track, artist, auto_add, allow_duplicates, replace, album
             )
         # Transactional swap: add the new track, confirm it persisted, and only then
         # remove the old one — so a silently-reverted add never costs you the old track.
