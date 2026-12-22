@@ -29,7 +29,7 @@ echo " Music plays MUTED (volume forced to 0) and is paused after each test."
 echo
 
 set +e
-out="$(TEST_UI=1 "$PY" -m pytest -o addopts="" -m ui_live tests/test_live_ui.py -v -rs 2>&1)"
+out="$(TEST_UI=1 "$PY" -m pytest -o addopts="" -m ui_live tests/test_live_ui.py tests/test_live_add_by_id.py -v -rs 2>&1)"
 rc=$?
 set -e
 echo "$out"
