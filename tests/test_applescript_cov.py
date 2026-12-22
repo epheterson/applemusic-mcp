@@ -16,10 +16,11 @@ import types
 import pytest
 
 from applemusic_mcp import applescript as asc
+from tests import conftest
 
 # Keep a handle to the real implementation so its own logic can still be tested
-# in isolation (with subprocess mocked). The conftest session sweep guards itself
-# with `is_available()`, so we do NOT stub run_applescript globally — that would
+# in isolation (with subprocess mocked). The conftest session sweep runs only for
+# the live gates, so we do NOT stub run_applescript globally — that would
 # leak into the live tests in tests/test_applescript.py. Instead every test here
 # defaults to a no-op via the function-scoped autouse fixture below.
 _real_run_applescript = asc.run_applescript
@@ -31,6 +32,21 @@ def _default_stub_run_applescript(monkeypatch):
     per-test by a Router/Seq. monkeypatch auto-reverts, so it never leaks into
     other modules' live tests."""
     monkeypatch.setattr(asc, "run_applescript", lambda script: (False, ""))
+
+
+@pytest.mark.parametrize("gate, sweeps", [(None, False), ("TEST_API", True), ("TEST_UI", True)])
+def test_debris_sweep_touches_music_only_for_a_live_gate(monkeypatch, gate, sweeps):
+    scripts = []
+    monkeypatch.setattr(asc, "is_available", lambda: True)
+    monkeypatch.setattr(asc, "run_applescript", lambda s: scripts.append(s) or (True, ""))
+    monkeypatch.delenv("TEST_API", raising=False)
+    monkeypatch.delenv("TEST_UI", raising=False)
+    if gate:
+        monkeypatch.setenv(gate, "1")
+
+    conftest._sweep_test_debris()
+
+    assert bool(scripts) is sweeps
 
 
 # ---------------------------------------------------------------------------

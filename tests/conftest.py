@@ -192,7 +192,11 @@ def _sweep_test_debris():
     looped only user playlists, so every test folder (`_TEST_RENAME_FOLDER_`
     et al.) leaked forever. Folders are swept first so deleting a folder
     also takes any test playlists nested inside it.
+
+    Skipped without a live gate, when a match may be the user's own playlist.
     """
+    if not (os.environ.get("TEST_API") or os.environ.get("TEST_UI")):
+        return
     if not asc.is_available():
         return
 
