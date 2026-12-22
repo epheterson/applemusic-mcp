@@ -2900,7 +2900,7 @@ def _find_track_id(name: str, artist: str = "") -> tuple[str | None, str | None,
         catalog_id = song.get("id", "")
         display = f"{song_name} - {song_artist}"
         if failures:
-            display += f" ({failures[0]})"
+            display += " (library search failed)"
 
         # Cache for later lookups
         cache = get_track_cache()

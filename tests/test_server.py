@@ -5027,8 +5027,20 @@ class TestCatalogIdAddRespectsAutoAdd:
         )
 
         assert "Added 1 track(s)" in result
-        assert "Philippe Entremont (library search failed: status 500)" in result
+        assert "Philippe Entremont (library search failed)" in result
         assert "Could not look up 'Hey Jude': library search failed: status 500" in result
+
+    def test_failed_library_search_does_not_block_a_swap(self, rig):
+        self._apple_says_owned(rig, "i.mine")
+        timeout = requests.exceptions.ReadTimeout("Read timed out. (read timeout=30)")
+        rig.http.get(f"{server.BASE_URL}/me/library/search", body=timeout)
+
+        result = server.playlist(
+            action="add", playlist="p.test", track="Gymnopédie No. 1", auto_add=False
+        )
+
+        assert "library search failed" in result
+        assert server._add_landed(result)
 
     @pytest.mark.parametrize(
         "call",
