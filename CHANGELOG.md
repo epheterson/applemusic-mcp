@@ -19,7 +19,7 @@ Adding songs by ID no longer touches your library unless you allow it. Thanks to
 - **A rate limit stops the batch** and names the ID it stopped at.
 - **Swapping a song** keeps the old one unless the new one is confirmed.
 - **Adding by playlist ID on macOS** stops when it can't check for duplicates, instead of adding anyway ([#96](https://github.com/epheterson/applemusic-mcp/issues/96)).
-- **Running the tests** no longer deletes test-named playlists from your Music library ([#98](https://github.com/epheterson/applemusic-mcp/issues/98)).
+- **The default test run** no longer deletes test-named playlists from your Music library; live runs (`TEST_API`, `TEST_UI`) still clean them up ([#98](https://github.com/epheterson/applemusic-mcp/issues/98)).
 
 ## [0.24.1] - 2026-12-10
 

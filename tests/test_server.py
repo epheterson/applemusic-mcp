@@ -4957,19 +4957,58 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert self._writes(rig) == []
         assert "nothing was added" in result and hint in result
 
-    def test_song_that_cannot_be_checked_for_duplicates_is_not_added(self, rig):
-        """#96: one song's failed lookup used to add that song unchecked."""
+    @pytest.fixture
+    def one_song_playlist(self, rig):
+        """p.test holds i.a."""
         tracks = re.compile(r"https://[^/]+/v1/me/library/playlists/p\.test/tracks")
-        rig.http.replace(
-            "GET", tracks, json={"data": [{"id": "i.a", "attributes": {"name": "A"}}]}
+        rig.http.replace("GET", tracks, json={"data": [{"id": "i.a", "attributes": {"name": "A"}}]})
+        return rig
+
+    @pytest.mark.parametrize(
+        "failure", [{"status": 500}, {"body": requests.exceptions.ReadTimeout()}]
+    )
+    def test_song_that_cannot_be_checked_for_duplicates_is_left_out(
+        self, failure, one_song_playlist
+    ):
+        """#96: one song's failed lookup used to add that song unchecked."""
+        rig = one_song_playlist
+        rig.http.get(f"{server.BASE_URL}/me/library/songs/i.b", **failure)
+        rig.http.get(
+            f"{server.BASE_URL}/me/library/songs/i.c", json={"data": [{"attributes": self.SONG}]}
         )
-        rig.http.get(f"{server.BASE_URL}/me/library/songs/i.b", status=500)
 
-        result = server.playlist(action="add", playlist="p.test", track="i.b")
+        result = server.playlist(action="add", playlist="p.test", track="i.b,i.c")
 
-        assert self._writes(rig) == []
+        attached = [json.loads(c.request.body) for c in rig.http.calls if c.request.body]
+        assert attached == [{"data": [{"id": "i.c", "type": "library-songs"}]}]
         assert "Not added: i.b" in result
-        assert not server._add_landed(result)  # a swap must keep the old song
+
+    def test_rate_limit_stops_the_duplicate_checks(self, one_song_playlist):
+        rig = one_song_playlist
+        lookup = rig.http.get(re.compile(r".*/me/library/songs/i\.[bc]"), status=429)
+
+        result = server.playlist(action="add", playlist="p.test", track="i.b,i.c")
+
+        assert lookup.call_count == 1
+        assert self._writes(rig) == []
+        assert "Stopped at i.b" in result and "allow_duplicates" not in result
+
+    def test_swap_keeps_the_old_song_when_the_new_one_cannot_be_checked(self, one_song_playlist):
+        rig = one_song_playlist
+        rig.http.get(f"{server.BASE_URL}/me/library/songs/i.b", json={"data": []})
+        removed = []
+        rig.monkeypatch.setattr(server, "_playlist_remove", lambda *a, **k: removed.append(a) or "")
+        rig.monkeypatch.setattr(
+            server, "_playlist_remove_api", lambda *a, **k: removed.append(a) or ""
+        )
+
+        result = server.playlist(action="add", playlist="p.test", track="i.b", replace="A")
+
+        assert "Not added: i.b" in result
+        assert removed == [] and self._writes(rig) == []
+
+    def test_add_to_a_playlist_called_not_added_counts_as_landed(self):
+        assert server._add_landed("Added 1 track(s) to 'Not Added: Favorites':\n  + A")
 
 
 class TestPlaylistCopyNoTokenLeakOnAsFailure:

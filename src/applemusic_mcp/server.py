@@ -5192,17 +5192,24 @@ def _playlist_add(
             filtered_ids = []
             for lib_id in library_ids:
                 # Get track name for this library ID
-                response = requests.get(
-                    f"{BASE_URL}/me/library/songs/{lib_id}",
-                    headers=headers,
-                    timeout=REQUEST_TIMEOUT,
-                )
-                data = response.json().get("data", []) if response.status_code == 200 else []
+                data, reason = [], "no details from Apple"
+                try:
+                    response = requests.get(
+                        f"{BASE_URL}/me/library/songs/{lib_id}",
+                        headers=headers,
+                        timeout=REQUEST_TIMEOUT,
+                    )
+                    response.raise_for_status()
+                    data = response.json().get("data", [])
+                except requests.exceptions.RequestException as e:
+                    reason = _api_error(e)
+                if reason == _SESSION_THROTTLED_MSG:
+                    steps.append(f"  Warning: {_throttled_at_msg(track_info.get(lib_id, lib_id))}")
+                    break
                 if not data:
                     steps.append(
-                        f"Not added: {track_info.get(lib_id, lib_id)}. Couldn't check whether it's "
-                        f"already in the playlist (status {response.status_code}). To add it "
-                        "anyway, pass allow_duplicates=True."
+                        f"Not added: {track_info.get(lib_id, lib_id)}. Couldn't check it for "
+                        f"duplicates ({reason}). To add it anyway, pass allow_duplicates=True."
                     )
                     continue
                 attrs = data[0].get("attributes", {})
@@ -5838,11 +5845,11 @@ def _add_landed(result: str) -> bool:
     fail_markers = (
         "but not confirmed yet",
         "could not confirm",
+        "couldn't check it for duplicates",
         "couldn't confirm",
         "did not persist",
         "error",
         "library add not confirmed",
-        "not added:",
         "not found",
         "nothing added",
         "re-run",
