@@ -4989,6 +4989,7 @@ class TestCatalogIdAddRespectsAutoAdd:
             f"{server.BASE_URL}/me/library/search",
             json={"results": {"library-songs": {"data": [jude]}}},
         )
+        server.amp_api.note_status(429, server.amp_api.WEB)  # these lookups use the other host
 
         result = server.playlist(
             action="add", playlist="p.test", track="1095574708,Hey Jude,Let It Be", auto_add=False
@@ -5000,8 +5001,8 @@ class TestCatalogIdAddRespectsAutoAdd:
 
     @pytest.mark.parametrize("limited", ["library", "catalog"])
     def test_rate_limit_stops_the_name_lookups(self, limited, rig):
-        replies = {"library": {"json": {"results": {}}}, "catalog": {"json": {"results": {}}}}
-        replies[limited] = {"status": 429}
+        empty = {"json": {"results": {}}}
+        replies = {"library": empty, "catalog": empty, limited: {"status": 429}}
         library = rig.http.get(f"{server.BASE_URL}/me/library/search", **replies["library"])
         rig.http.replace("GET", f"{server.BASE_URL}/catalog/us/search", **replies["catalog"])
 

@@ -5172,12 +5172,14 @@ def _playlist_add(
     # === API mode (playlist by ID) ===
     try:
         headers = get_headers()
+        track_info = {}  # For verbose output
         for track_obj in names_list:
             name = track_obj["name"]
             track_artist = track_obj["artist"]
             library_id, catalog_id, display = _find_track_id(name, track_artist)
             if library_id:
                 ids_list.append(library_id)
+                track_info[library_id] = display
                 steps.append(f"Found in library: {display}")
             elif catalog_id:
                 ids_list.append(catalog_id)
@@ -5212,7 +5214,6 @@ def _playlist_add(
                 return msg
 
         library_ids = []
-        track_info = {}  # For verbose output
 
         # Process each ID - add to library if catalog ID
         for track_id in ids_list:
