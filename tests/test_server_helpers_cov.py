@@ -1279,7 +1279,7 @@ class TestSearchLibrarySongs:
         assert result[0]["id"] == "i.lib1"
 
     @responses.activate
-    def test_returns_empty_on_error(self, mock_config_dir, mock_developer_token, mock_user_token):
+    def test_raises_on_error(self, mock_config_dir, mock_developer_token, mock_user_token):
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         responses.add(
             responses.GET,

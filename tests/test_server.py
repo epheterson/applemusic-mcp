@@ -1067,7 +1067,7 @@ class TestSearchCatalogSongsHelper:
         assert result[0]["id"] == "123"
 
     @responses.activate
-    def test_returns_empty_on_error(self, mock_config_dir, mock_developer_token, mock_user_token):
+    def test_raises_on_error(self, mock_config_dir, mock_developer_token, mock_user_token):
         """An API error raises with its status."""
         # Setup tokens
         dev_token_file = mock_config_dir / "developer_token.json"
@@ -4996,6 +4996,8 @@ class TestCatalogIdAddRespectsAutoAdd:
         self, failure, reason, dry_run, macos, auto_add, rig
     ):
         rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", macos)
+        for rail in (server.amp_api.WEB, server.amp_api.API):
+            server.amp_api.note_status(429, rail)  # an earlier call's, so not the reason here
         rig.http.get(re.compile(r".*/me/library/search"), **failure)
         rig.http.replace("GET", f"{server.BASE_URL}/catalog/us/search", **failure)
         rig.http.get(f"{server.amp_api.AMP}/catalog/us/search", **failure)

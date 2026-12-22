@@ -1474,13 +1474,13 @@ def _api_error(e: Exception) -> str:
     return f"API Error: {e}"
 
 
-def _catalog_miss_reason(not_found_msg: str) -> str:
+def _catalog_miss_reason(not_found_msg: str, rail: Optional[str] = None) -> str:
     """An empty catalog search normally means "no such song" — unless a 429 just
     came back, in which case the search never really ran and "not found" is a
     false negative (#42). Unlike ``_resolve_failure_msg`` this costs no request:
     on the miss path of a bulk loop, a probe per miss is exactly what you can't
     afford while throttled."""
-    return _THROTTLED_REASON if amp_api.throttled_recently() else not_found_msg
+    return _THROTTLED_REASON if amp_api.throttled_recently(rail=rail) else not_found_msg
 
 
 def _resolve_failure_msg(not_found_msg: str) -> str:
@@ -1795,23 +1795,23 @@ def _playlist_add_api(
             try:
                 if auto_add:
                     songs = amp_api.search_catalog_songs(q, 5)
+                    pick, _conf = _pick_resolved_song(songs, r.value, want_artist)
+                    hit = {"id": pick["id"], **pick} if pick else None
                 else:
                     # By title alone: Apple's library search finds nothing for
                     # "title artist". The picker matches the artist on the results.
                     libs = amp_api.search_library_songs(r.value, 25)
+                    pick, _conf = _pick_resolved_song(
+                        libs, r.value, want_artist, strict_artist=True
+                    )
+                    if pick:
+                        # The catalog id goes in "id"; the library id is kept for a song
+                        # that has no catalog id. (Spreading pick last let its library
+                        # id overwrite the catalog id.)
+                        hit = {**pick, "id": pick.get("catalog_id"), "library_id": pick.get("id")}
             except amp_api.SearchError as e:
                 errors.append(_search_failed_msg(r.value, e))
                 continue
-            if auto_add:
-                pick, _conf = _pick_resolved_song(songs, r.value, want_artist)
-                hit = {"id": pick["id"], **pick} if pick else None
-            else:
-                pick, _conf = _pick_resolved_song(libs, r.value, want_artist, strict_artist=True)
-                if pick:
-                    # The catalog id goes in "id"; the library id is kept for a song
-                    # that has no catalog id. (Spreading pick last let its library
-                    # id overwrite the catalog id.)
-                    hit = {**pick, "id": pick.get("catalog_id"), "library_id": pick.get("id")}
             if hit is None:
                 # A rate-limited search returns EMPTY, not an error — reporting
                 # "not found in catalog" here is how a throttle silently becomes
@@ -2615,7 +2615,7 @@ def _find_matching_catalog_song(
         return None, str(e), None
 
     if not songs:
-        return None, _catalog_miss_reason("Not found in catalog"), None
+        return None, _catalog_miss_reason("Not found in catalog", amp_api.API), None
 
     # Filter by artist first if provided
     def artist_matches(song: dict) -> bool:
@@ -4686,7 +4686,7 @@ def _playlist_add_preview(
 
         song, err, fuzzy = _find_matching_catalog_song(r.value, r.artist or artist)
         if song is None:
-            if amp_api.throttled_recently():
+            if err == _THROTTLED_REASON:
                 problems.append(_THROTTLED_REASON)
                 break
             problems.append(f"{r.value}: {err or 'Not found in catalog'}")
@@ -5230,9 +5230,6 @@ def _playlist_add(
                     library_id, catalog_id, display = _find_track_id(name, track_artist)
                 except amp_api.SearchError as e:
                     steps.append(_search_failed_msg(name, e))
-                    if amp_api.throttled_recently(rail=amp_api.API):
-                        steps.append(f"  Warning: {_throttled_at_msg(name)}")
-                        break
                     continue
                 if library_id:
                     ids_list.append(library_id)
@@ -5261,7 +5258,7 @@ def _playlist_add(
                 msg = f"{existing}\nCouldn't read the playlist's songs, so nothing was added."
                 if existing != _SESSION_THROTTLED_MSG:
                     msg += " To add without checking for duplicates, pass allow_duplicates=True."
-                return msg
+                return "\n".join([msg, *steps])
 
         library_ids = []
         track_info = {}  # For verbose output
@@ -5978,6 +5975,7 @@ def _add_landed(result: str) -> bool:
     fail_markers = (
         "but not confirmed yet",
         "could not confirm",
+        "could not look up",
         "couldn't check it for duplicates",
         "couldn't confirm",
         "did not persist",
