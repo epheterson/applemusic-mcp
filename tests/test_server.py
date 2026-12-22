@@ -4998,6 +4998,9 @@ class TestCatalogIdAddRespectsAutoAdd:
             ("White Album", ["1", "The Beatles (The White Album)"], 1),
             ("÷", ["1", "÷ (Deluxe)"], 1),
             ("÷ (Deluxe)", ["Made In The A.M. (Deluxe Edition)"], None),
+            ("?", ["1"], None),
+            ("V", ["NOW That's What I Call Music, Vol. 53"], None),
+            ("1989", ["1989 (Taylor's Version)", "1989"], 1),
         ],
     )
     def test_album_picks_the_version(self, album, versions, picked, rig):

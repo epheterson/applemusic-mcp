@@ -2803,16 +2803,16 @@ def _search_library_songs(query: str, limit: int = 5) -> list[dict]:
 
 
 def _is_from_album(album: str, song_album: str) -> bool:
-    """Whether the song's album contains this name from the start of a word, so "Sgt. Pepper"
-    finds "Sgt. Pepper's Lonely Hearts Club Band" but "1" doesn't find "1967-1970"."""
-    # Normalizing drops the symbols that tell "÷ (Deluxe)" from "+ (Deluxe)".
-    symbols = {c for c in album if unicodedata.category(c) in ("Sm", "So")}
-    if not symbols <= set(song_album):
+    """Whether the song's album contains this name as whole words, give or take a possessive:
+    "Sgt. Pepper" finds "Sgt. Pepper's Lonely Hearts Club Band"."""
+    first, song_first = album.split()[:1], song_album.split()[:1]
+    # Normalizing drops the symbols that name albums like "?" and "÷ (Deluxe)".
+    if first and not _normalize_for_match(first[0]) and first != song_first:
         return False
     wanted, found = _normalize_for_match(album), _normalize_for_match(song_album)
     if wanted.isdigit():  # past the first word, "1" is a volume or a year
         return found.split(" ")[0] == wanted
-    return f" {wanted}" in f" {found}"
+    return not wanted or any(f" {name} " in f" {found} " for name in (wanted, f"{wanted}s"))
 
 
 def _pick_song(songs: list[dict], name: str, artist: str, album: str) -> dict | None:
