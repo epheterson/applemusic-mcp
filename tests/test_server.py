@@ -4797,7 +4797,9 @@ class TestCatalogIdAddRespectsAutoAdd:
 
         assert "Added 1 track(s)" in result
         assert not [url for url in self._writes(rig) if "/me/library?" in url]
-        assert '"type": "songs"' not in str([c.request.body for c in rig.http.calls])
+        attached = [json.loads(c.request.body) for c in rig.http.calls if c.request.body]
+        song = {"id": "i.1095574708", "type": "library-songs"}
+        assert attached == ([{"data": [song]}] if playlist == "p.test" else [])
 
     def test_library_add_is_reported_when_the_playlist_add_fails(self, rig):
         self._library_has(rig, "999999999")
