@@ -2954,6 +2954,7 @@ def _look_up_catalog_song(catalog_id: str) -> tuple[Optional[_CatalogSong], str]
         response = requests.get(
             f"{BASE_URL}/catalog/{get_storefront()}/songs/{catalog_id}",
             headers=get_headers(),
+            params={"include": "library"},
             timeout=REQUEST_TIMEOUT,
         )
         amp_api.note_status(response.status_code, amp_api.API)
@@ -2966,9 +2967,16 @@ def _look_up_catalog_song(catalog_id: str) -> tuple[Optional[_CatalogSong], str]
         name = attrs.get("name", "")
         if not name:
             return None, f"No name found for {catalog_id}"
-        library_id, problem = _find_library_id(catalog_id, name)
-        if problem:
-            return None, problem
+        # Apple says which library copy this edition has. A title search misses about a
+        # third of owned songs, so it's only used when the answer leaves that out.
+        library = data[0].get("relationships", {}).get("library")
+        if library is not None:
+            copies = library.get("data") or []
+            library_id = copies[0].get("id", "") if copies else ""
+        else:
+            library_id, problem = _find_library_id(catalog_id, name)
+            if problem:
+                return None, problem
         return _CatalogSong(catalog_id, name, attrs.get("artistName", ""), library_id), ""
     except Exception as e:
         return None, f"Could not look up {catalog_id}: {_api_error(e)}"
@@ -4201,7 +4209,7 @@ def _get_playlist_track_names(playlist_id: str) -> tuple[bool, list[dict] | str]
             for t in all_tracks
         ]
     except Exception as e:
-        return False, str(e)
+        return False, _api_error(e)
 
 
 def _find_track_in_list(tracks: list[dict], track_name: str, artist: str = "") -> list[str]:
@@ -5111,6 +5119,17 @@ def _playlist_add(
                 )  # pragma: no cover  # unreachable: [UI] steps only come from AppleScript auto_add; never present in this API-mode branch
             return "Error: No tracks to add\n" + "\n".join(steps)
 
+        # Read the playlist before writing anything: with its contents unknown, adding
+        # could stack a duplicate (#96).
+        existing = []
+        if not allow_duplicates:
+            success, existing = _get_playlist_track_names(resolved.api_id)
+            if not success:
+                msg = f"{existing}\nCouldn't read the playlist's songs, so nothing was added."
+                if existing != _SESSION_THROTTLED_MSG:
+                    msg += " To add without checking for duplicates, pass allow_duplicates=True."
+                return msg
+
         library_ids = []
         track_info = {}  # For verbose output
 
@@ -5142,11 +5161,15 @@ def _playlist_add(
                     continue
                 steps.append(f"Added to your library (Apple accepted the request): {song.label}")
 
-                # Poll library until track appears (up to 1s)
-                for attempt in range(10):
+                # Poll library until track appears (up to 1s). Either answer will do:
+                # whichever of the two catches up with the add first.
+                for attempt in range(5):
                     if attempt > 0:
-                        time.sleep(0.1)
-                    library_id, problem = _find_library_id(song.catalog_id, song.name)
+                        time.sleep(0.2)
+                    synced, problem = _look_up_catalog_song(song.catalog_id)
+                    library_id = synced.library_id if synced else ""
+                    if not library_id and problem != _THROTTLED_REASON:
+                        library_id, problem = _find_library_id(song.catalog_id, song.name)
                     if library_id or problem == _THROTTLED_REASON:
                         break
                 if problem == _THROTTLED_REASON:
@@ -5165,29 +5188,31 @@ def _playlist_add(
             return "Error: No valid library IDs to add\n" + "\n".join(steps)
 
         # Check for duplicates
-        if not allow_duplicates:
-            success, existing = _get_playlist_track_names(resolved.api_id)
-            if success and existing:
-                filtered_ids = []
-                for lib_id in library_ids:
-                    # Get track name for this library ID
-                    response = requests.get(
-                        f"{BASE_URL}/me/library/songs/{lib_id}",
-                        headers=headers,
-                        timeout=REQUEST_TIMEOUT,
+        if existing:
+            filtered_ids = []
+            for lib_id in library_ids:
+                # Get track name for this library ID
+                response = requests.get(
+                    f"{BASE_URL}/me/library/songs/{lib_id}",
+                    headers=headers,
+                    timeout=REQUEST_TIMEOUT,
+                )
+                data = response.json().get("data", []) if response.status_code == 200 else []
+                if not data:
+                    steps.append(
+                        f"Not added: {track_info.get(lib_id, lib_id)}. Couldn't check whether it's "
+                        f"already in the playlist (status {response.status_code}). To add it "
+                        "anyway, pass allow_duplicates=True."
                     )
-                    if response.status_code == 200:
-                        data = response.json().get("data", [])
-                        if data:
-                            attrs = data[0].get("attributes", {})
-                            name = attrs.get("name", "")
-                            artist_name = attrs.get("artistName", "")
-                            matches = _find_track_in_list(existing, name, artist_name)
-                            if matches:
-                                steps.append(f"Skipped duplicate: {name} - {artist_name}")
-                                continue
-                    filtered_ids.append(lib_id)
-                library_ids = filtered_ids
+                    continue
+                attrs = data[0].get("attributes", {})
+                name = attrs.get("name", "")
+                artist_name = attrs.get("artistName", "")
+                if _find_track_in_list(existing, name, artist_name):
+                    steps.append(f"Skipped duplicate: {name} - {artist_name}")
+                    continue
+                filtered_ids.append(lib_id)
+            library_ids = filtered_ids
 
         if not library_ids:
             steps.append("No new tracks to add to the playlist")
@@ -5817,6 +5842,7 @@ def _add_landed(result: str) -> bool:
         "did not persist",
         "error",
         "library add not confirmed",
+        "not added:",
         "not found",
         "nothing added",
         "re-run",

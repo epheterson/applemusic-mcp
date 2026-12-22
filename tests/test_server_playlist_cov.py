@@ -3313,6 +3313,11 @@ class TestPlaylistAddApiMode:
                 json={"results": {"library-songs": {"data": []}}},
                 status=200,
             )
+        responses_lib.add(
+            responses_lib.GET,
+            "https://api.music.apple.com/v1/me/library/playlists/p.dest/tracks",
+            json={"data": []},
+        )
         result = server._playlist_add("p.dest", "1234567890", auto_add=True)
         assert "No valid library IDs" in result
 
@@ -4837,6 +4842,11 @@ class TestPlaylistAddApiModeBranches:
                 json={"results": {"library-songs": {"data": []}}},
                 status=200,
             )
+        responses_lib.add(
+            responses_lib.GET,
+            "https://api.music.apple.com/v1/me/library/playlists/p.dest/tracks",
+            json={"data": []},
+        )
         result = server._playlist_add("p.dest", "Song A", auto_add=True)
         assert "No valid library IDs" in result
 
@@ -4964,6 +4974,11 @@ class TestPlaylistAddApiModeBranches:
                 json={"results": {"library-songs": {"data": []}}},
                 status=200,
             )
+        responses_lib.add(
+            responses_lib.GET,
+            "https://api.music.apple.com/v1/me/library/playlists/p.dest/tracks",
+            json={"data": []},
+        )
         result = server._playlist_add("p.dest", "1234567890", auto_add=True)
         assert "Song A - Artist: library add not confirmed" in result
 
