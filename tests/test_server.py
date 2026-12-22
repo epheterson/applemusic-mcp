@@ -4735,6 +4735,10 @@ class TestCatalogIdAddRespectsAutoAdd:
         with responses.RequestsMock(assert_all_requests_are_fired=False) as http:
             song = {"id": "1095574708", "attributes": self.SONG}
             playlist_tracks = re.compile(r"https://[^/]+/v1/me/library/playlists/p\.test/tracks")
+            http.get(
+                f"{server.BASE_URL}/catalog/us/search",
+                json={"results": {"songs": {"data": [song]}}},
+            )
             http.get(f"{server.BASE_URL}/catalog/us/songs/1095574708", json={"data": [song]})
             http.get(
                 f"{server.BASE_URL}/catalog/us/albums/1095574700/tracks", json={"data": [song]}
@@ -4829,10 +4833,6 @@ class TestCatalogIdAddRespectsAutoAdd:
     def test_library_add_by_name_is_reported_when_the_playlist_add_fails(
         self, found, attach, reason, rig
     ):
-        rig.http.get(
-            f"{server.BASE_URL}/catalog/us/search",
-            json={"results": {"songs": {"data": [{"id": "1095574708", "attributes": self.SONG}]}}},
-        )
         test_playlist = {"id": "p.test", "attributes": {"name": "Test", "canEdit": True}}
         rig.http.replace(
             "GET",
@@ -4927,8 +4927,16 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert "Stopped at 2000000001" in result
         assert "rate-limiting" in result
 
-    @pytest.mark.parametrize("playlist", ["Test", "p.test"])
-    def test_rate_limit_stops_the_library_adds(self, playlist, rig):
+    @pytest.mark.parametrize(
+        "playlist, track, stopped_at",
+        [
+            ("Test", "1095574708,2000000002", "1095574708"),
+            ("p.test", "1095574708,2000000002", "1095574708"),
+            ("Test", "Gymnopédie No. 1,Gymnopédie No. 2,2000000002", "Gymnopédie No. 1"),
+        ],
+        ids=["track", "playlist-id", "names-then-id"],
+    )
+    def test_rate_limit_stops_the_library_adds(self, playlist, track, stopped_at, rig):
         self._library_has(rig, "999999999")
         rig.http.get(
             f"{server.BASE_URL}/catalog/us/songs/2000000002",
@@ -4936,12 +4944,10 @@ class TestCatalogIdAddRespectsAutoAdd:
         )
         rig.http.replace("POST", f"{server.BASE_URL}/me/library", status=429)
 
-        result = server.playlist(
-            action="add", playlist=playlist, track="1095574708,2000000002", auto_add=True
-        )
+        result = server.playlist(action="add", playlist=playlist, track=track, auto_add=True)
 
         assert len(self._writes(rig)) == 1
-        assert "Stopped at 1095574708" in result
+        assert f"Stopped at {stopped_at}" in result
         assert "rate-limiting" in result
 
 
