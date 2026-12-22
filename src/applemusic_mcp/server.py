@@ -4567,14 +4567,18 @@ def _playlist_add_preview(
             if t.get("name"):
                 existing_songs.add(_song_key(t["name"], t.get("artist")))
 
-    def _dup(cid: str, name: str, found_artist: str, asked_artist: str) -> bool:
+    def _dup(cid: str, name: str, found_artist: str, *, asked_artist: str) -> bool:
         if cid and str(cid) in existing_ids:
             return True
         song_key = _song_key(name, found_artist)
-        # Music.app's own check has only the title to go on when no artist is given.
-        if APPLESCRIPT_AVAILABLE and resolved.applescript_name and not asked_artist:
-            return any(song_key[0] == title for title, _ in existing_songs)
-        return song_key in existing_songs
+        if not APPLESCRIPT_AVAILABLE:
+            return song_key in existing_songs
+        # The macOS add skips any credit containing the artist, and any artist if none was given.
+        wanted = asked_artist if resolved.applescript_name else found_artist
+        return any(
+            title == song_key[0] and _loose_contains(wanted, credit)
+            for title, credit in existing_songs
+        )
 
     would_add: list[dict] = []
     would_skip: list[str] = []
@@ -4626,7 +4630,7 @@ def _playlist_add_preview(
             name = libs[0].get("name", r.value)
             cid = libs[0].get("catalog_id") or ""
             if not allow_duplicates and _dup(
-                cid, name, libs[0].get("artist", ""), r.artist or artist
+                cid, name, libs[0].get("artist", ""), asked_artist=r.artist or artist
             ):
                 would_skip.append(f"{name} - {libs[0].get('artist', '')} (already in {dest!r})")
                 continue
@@ -4653,7 +4657,7 @@ def _playlist_add_preview(
         name = attrs.get("name", "")
         cid = song.get("id", "")
         if not allow_duplicates and _dup(
-            cid, name, attrs.get("artistName", ""), r.artist or artist
+            cid, name, attrs.get("artistName", ""), asked_artist=r.artist or artist
         ):
             would_skip.append(f"{name} - {attrs.get('artistName', '')} (already in {dest!r})")
             continue

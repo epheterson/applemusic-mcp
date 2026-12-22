@@ -6460,13 +6460,20 @@ class TestDryRunFidelity:
         assert "duplicates are NOT being filtered out" in result
 
     @pytest.mark.parametrize(
-        "artist, outcome", [("", "Would skip (1)"), ("Johnny Cash", "Would add (1)")]
+        "artist, in_playlist, outcome",
+        [
+            ("", "Nine Inch Nails", "Would skip (1)"),
+            ("Johnny Cash", "Nine Inch Nails", "Would add (1)"),
+            ("Johnny Cash", "Johnny Cash & Fiona Apple", "Would skip (1)"),
+        ],
     )
-    def test_macos_compares_the_artist_only_when_given(self, artist, outcome, monkeypatch):
+    def test_macos_matches_the_artist_as_music_app_does(
+        self, artist, in_playlist, outcome, monkeypatch
+    ):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         self._preview_stub(
             monkeypatch,
-            existing=[{"catalog_id": "111", "name": "Hurt", "artist": "Nine Inch Nails"}],
+            existing=[{"catalog_id": "111", "name": "Hurt", "artist": in_playlist}],
             lib=[{"id": "i.b", "catalog_id": "222", "name": "Hurt", "artist": "Johnny Cash"}],
         )
         result = server.playlist(
