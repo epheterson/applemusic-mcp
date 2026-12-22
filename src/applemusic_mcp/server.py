@@ -3299,13 +3299,12 @@ def _auto_search_and_add_to_playlist(
         steps.append(f"Found in catalog: {found_name} - {found_artist}")
 
         # Add to library via API
-        success, msg = _add_catalog_song_to_library(
-            _CatalogSong(catalog_id, found_name, found_artist, library_id="")
-        )
+        found_song = _CatalogSong(catalog_id, found_name, found_artist, library_id="")
+        success, msg = _add_catalog_song_to_library(found_song)
         if msg == _THROTTLED_REASON:
             return False, msg, steps
         if not success:
-            return False, f"library add not confirmed: {msg}", steps
+            return False, f"{found_song.label}: library add not confirmed: {msg}", steps
         library_note = (
             f"Added '{found_name}' to your library, but adding it to the playlist hit a problem: "
         )

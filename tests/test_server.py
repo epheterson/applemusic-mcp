@@ -4857,7 +4857,11 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert "Gymnopédie No. 1 - Philippe Entremont" in audit
         assert "ADD TO PLAYLIST" not in audit
 
-    @pytest.mark.parametrize("playlist", ["Test", "p.test"])
+    @pytest.mark.parametrize(
+        "playlist, track",
+        [("Test", "1095574708"), ("p.test", "1095574708"), ("Test", "satie piano")],
+        ids=["track", "playlist-id", "name"],
+    )
     @pytest.mark.parametrize(
         "error",
         [
@@ -4868,12 +4872,13 @@ class TestCatalogIdAddRespectsAutoAdd:
         ],
         ids=["timeout", "dropped", "cut-off", "tls"],
     )
-    def test_unanswered_library_add_is_reported_as_unconfirmed(self, error, playlist, rig):
+    def test_unanswered_library_add_is_reported_as_unconfirmed(self, error, playlist, track, rig):
         self._library_has(rig, "999999999")
         rig.http.replace("POST", f"{server.BASE_URL}/me/library", body=error)
 
-        result = server.playlist(action="add", playlist=playlist, track="1095574708", auto_add=True)
+        result = server.playlist(action="add", playlist=playlist, track=track, auto_add=True)
 
+        assert "Gymnopédie No. 1 - Philippe Entremont" in result
         assert "may have gone through" in result
         assert "may have gone through" in server.config(action="audit-log")
 
