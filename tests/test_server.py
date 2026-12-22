@@ -4797,6 +4797,7 @@ class TestCatalogIdAddRespectsAutoAdd:
 
         assert "Added 1 track(s)" in result
         assert not [url for url in self._writes(rig) if "/me/library?" in url]
+        assert '"type": "songs"' not in str([c.request.body for c in rig.http.calls])
 
     def test_library_add_is_reported_when_the_playlist_add_fails(self, rig):
         self._library_has(rig, "999999999")
@@ -4854,8 +4855,8 @@ class TestCatalogIdAddRespectsAutoAdd:
             ("1095574708", [], "track 1095574708 (accepted by Apple but not confirmed yet"),
             (
                 "i.abc123",
-                [{"catalog_id": "1095574708"}],
-                "library track i.abc123 (accepted by Apple, not checked",
+                [{"catalog_id": "1095574708", "relationship_id": "i.abc123"}],
+                "library track i.abc123 (in your library and the playlist",
             ),
         ],
         ids=["confirmed", "lagging", "library-id"],

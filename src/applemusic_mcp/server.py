@@ -1757,7 +1757,9 @@ def _playlist_add_api(
                 if not song.library_id:
                     skipped.append(_not_in_library_msg(song))
                     continue
-            items.append(r.value)
+                items.append((song.library_id, "library-songs"))
+            else:
+                items.append(r.value)
             added_names.append(f"track {r.value}")
             existing_ids.add(str(r.value))
         elif r.input_type == InputType.LIBRARY_ID:
@@ -1867,29 +1869,19 @@ def _playlist_add_api(
     # request, not a receipt — reporting it as "Added N" is the #42 pattern again:
     # a failure presenting as success. Re-read and say what actually landed.
     # (One extra GET per add, not per track.)
+    landed: list[str] = []
     dropped: list[str] = []
     reread = amp_api.get_tracks(pid)
-    after = {str(t["catalog_id"]) for t in reread or [] if t.get("catalog_id")}
-    if after:  # empty can be propagation lag; don't cry wolf on that
-        for it, nm in zip(items, added_names):
-            # Only catalog ids are checkable: a (id, "library-songs") item is a
-            # LIBRARY id, which never equals the catalogId the re-read reports, so
-            # verifying it here would flag every such add as dropped.
-            if isinstance(it, tuple):
-                continue
-            if str(it) not in after:
-                dropped.append(nm)
-    landed = []
+    stored = {str(t.get(key)) for t in reread or [] for key in ("catalog_id", "relationship_id")}
     for it, nm in zip(items, added_names):
-        if nm in dropped:
-            continue
-        if isinstance(it, tuple):
-            outcome = "(accepted by Apple, not checked, via the Apple Music web API)"
-        elif after:
-            outcome = "(in your library and the playlist, via the Apple Music web API)"
+        if not reread:  # can be propagation lag; don't cry wolf on that
+            landed.append(
+                f"{nm} (accepted by Apple but not confirmed yet, via the Apple Music web API)"
+            )
+        elif str(it[0] if isinstance(it, tuple) else it) in stored:
+            landed.append(f"{nm} (in your library and the playlist, via the Apple Music web API)")
         else:
-            outcome = "(accepted by Apple but not confirmed yet, via the Apple Music web API)"
-        landed.append(f"{nm} {outcome}")
+            dropped.append(nm)
 
     # Surface the playlist fuzzy match (parity with the native path) so the user
     # knows if "Rock" landed in "Rock & Roll Classics".

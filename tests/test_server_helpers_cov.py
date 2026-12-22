@@ -2552,13 +2552,22 @@ class TestFindTrackIdContinue:
 class TestAddToLibraryApiException:
     """server.py:2024-2025 — except branch when requests.post raises."""
 
-    def test_exception_returns_error(self, mock_config_dir, mock_developer_token, mock_user_token):
+    @pytest.mark.parametrize(
+        "error, reason",
+        [
+            (requests.exceptions.ConnectionError, "connection refused"),
+            (requests.exceptions.SSLError, "CERTIFICATE_VERIFY_FAILED"),
+        ],
+    )
+    def test_exception_returns_error(
+        self, error, reason, mock_config_dir, mock_developer_token, mock_user_token
+    ):
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
-        refused = MaxRetryError(None, "/v1/me/library", "connection refused")
-        with patch("requests.post", side_effect=requests.exceptions.ConnectionError(refused)):
+        never_sent = error(MaxRetryError(None, "/v1/me/library", reason))
+        with patch("requests.post", side_effect=never_sent):
             ok, msg = server._add_to_library_api(["song123"])
         assert ok is False
-        assert "connection refused" in msg
+        assert reason in msg
 
 
 class TestSmartAsAddAllCandidatesFail:
