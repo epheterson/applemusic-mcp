@@ -4735,6 +4735,10 @@ class TestCatalogIdAddRespectsAutoAdd:
         with responses.RequestsMock(assert_all_requests_are_fired=False) as http:
             song = {"id": "1095574708", "attributes": self.SONG}
             playlist_tracks = re.compile(r"https://[^/]+/v1/me/library/playlists/p\.test/tracks")
+            http.get(
+                f"{server.BASE_URL}/catalog/us/search",
+                json={"results": {"songs": {"data": [song]}}},
+            )
             http.get(f"{server.BASE_URL}/catalog/us/songs/1095574708", json={"data": [song]})
             http.get(
                 f"{server.BASE_URL}/catalog/us/albums/1095574700/tracks", json={"data": [song]}
@@ -4817,7 +4821,47 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert "Added to your library" in result
         assert "ADD TO LIBRARY: 1 track(s)" in server.config(action="audit-log")
 
-    @pytest.mark.parametrize("playlist", ["Test", "p.test"])
+    @pytest.mark.parametrize(
+        "found, attach, reason",
+        [
+            (False, {}, "Could not find playlist 'Test'"),
+            (True, {"status": 500}, "status 500"),
+            (True, {"body": requests.exceptions.ReadTimeout("timed out")}, "timed out"),
+        ],
+        ids=["playlist-not-found", "refused", "timeout"],
+    )
+    def test_library_add_by_name_is_reported_when_the_playlist_add_fails(
+        self, found, attach, reason, rig
+    ):
+        test_playlist = {"id": "p.test", "attributes": {"name": "Test", "canEdit": True}}
+        rig.http.replace(
+            "GET",
+            re.compile(r"https://[^/]+/v1/me/library/playlists(\?|$)"),
+            json={"data": [test_playlist] if found else []},
+        )
+        if attach:
+            rig.http.replace(
+                "POST",
+                re.compile(r"https://[^/]+/v1/me/library/playlists/p\.test/tracks"),
+                **attach,
+            )
+
+        result = server.playlist(
+            action="add", playlist="Test", track="Gymnopédie No. 1", auto_add=True
+        )
+
+        assert reason in result
+        assert "Added 'Gymnopédie No. 1' to your library" in result
+        audit = server.config(action="audit-log")
+        assert "ADD TO LIBRARY: 1 track(s)" in audit
+        assert "Gymnopédie No. 1 - Philippe Entremont" in audit
+        assert "ADD TO PLAYLIST" not in audit
+
+    @pytest.mark.parametrize(
+        "playlist, track",
+        [("Test", "1095574708"), ("p.test", "1095574708"), ("Test", "satie piano")],
+        ids=["track", "playlist-id", "name"],
+    )
     @pytest.mark.parametrize(
         "error",
         [
@@ -4828,12 +4872,13 @@ class TestCatalogIdAddRespectsAutoAdd:
         ],
         ids=["timeout", "dropped", "cut-off", "tls"],
     )
-    def test_unanswered_library_add_is_reported_as_unconfirmed(self, error, playlist, rig):
+    def test_unanswered_library_add_is_reported_as_unconfirmed(self, error, playlist, track, rig):
         self._library_has(rig, "999999999")
         rig.http.replace("POST", f"{server.BASE_URL}/me/library", body=error)
 
-        result = server.playlist(action="add", playlist=playlist, track="1095574708", auto_add=True)
+        result = server.playlist(action="add", playlist=playlist, track=track, auto_add=True)
 
+        assert "Gymnopédie No. 1 - Philippe Entremont" in result
         assert "may have gone through" in result
         assert "may have gone through" in server.config(action="audit-log")
 
@@ -4887,8 +4932,16 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert "Stopped at 2000000001" in result
         assert "rate-limiting" in result
 
-    @pytest.mark.parametrize("playlist", ["Test", "p.test"])
-    def test_rate_limit_stops_the_library_adds(self, playlist, rig):
+    @pytest.mark.parametrize(
+        "playlist, track, stopped_at",
+        [
+            ("Test", "1095574708,2000000002", "1095574708"),
+            ("p.test", "1095574708,2000000002", "1095574708"),
+            ("Test", "Gymnopédie No. 1,Gymnopédie No. 2,2000000002", "Gymnopédie No. 1"),
+        ],
+        ids=["track", "playlist-id", "names-then-id"],
+    )
+    def test_rate_limit_stops_the_library_adds(self, playlist, track, stopped_at, rig):
         self._library_has(rig, "999999999")
         rig.http.get(
             f"{server.BASE_URL}/catalog/us/songs/2000000002",
@@ -4896,12 +4949,10 @@ class TestCatalogIdAddRespectsAutoAdd:
         )
         rig.http.replace("POST", f"{server.BASE_URL}/me/library", status=429)
 
-        result = server.playlist(
-            action="add", playlist=playlist, track="1095574708,2000000002", auto_add=True
-        )
+        result = server.playlist(action="add", playlist=playlist, track=track, auto_add=True)
 
         assert len(self._writes(rig)) == 1
-        assert "Stopped at 1095574708" in result
+        assert f"Stopped at {stopped_at}" in result
         assert "rate-limiting" in result
 
 
