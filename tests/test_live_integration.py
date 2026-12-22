@@ -107,12 +107,12 @@ _PROBE_TERMS = (
 )
 
 
-def _in_library(catalog_id: str, name: str) -> bool:
-    """True if a catalog song already exists in the user's library."""
-    for s in amp_api.search_library_songs(name):
-        if s.get("catalog_id") == catalog_id or name.lower() in s.get("name", "").lower():
-            return True
-    return False
+def _library_id(catalog_id: str) -> str:
+    """Library ID of the user's copy of this exact song, or "". Fails rather than
+    guess: a title search misses songs the user owns."""
+    song, problem = server._look_up_catalog_song(catalog_id)
+    assert song, problem
+    return song.library_id
 
 
 def _fresh_library_probe() -> dict:
@@ -121,7 +121,7 @@ def _fresh_library_probe() -> dict:
     Skips cleanly if every candidate is already in the library."""
     for term in _PROBE_TERMS:
         for song in amp_api.search_catalog_songs(term, 3):
-            if not _in_library(song["id"], song["name"]):
+            if not _library_id(song["id"]):
                 return song
     pytest.skip(
         "every probe candidate is already in your library — can't add/remove without touching it"
@@ -155,15 +155,15 @@ def _wait_for_folder(folder_id: str, timeout: float = 20.0) -> bool:
 # --- the gate --------------------------------------------------------------
 
 
-def _remove_song_from_library(catalog_id: str, name: str, timeout: float = 20.0) -> bool:
-    """Find the library-song copy of a catalog song and DELETE it (the verified
-    /me/library/songs/{id}). Library indexing lags an add, so it polls."""
+def _remove_song_from_library(catalog_id: str, timeout: float = 20.0) -> bool:
+    """Delete the library copy of this exact catalog song, never one that only shares
+    its title. Library indexing lags an add, so it polls."""
     deadline = time.time() + timeout
     while time.time() < deadline:
-        for s in amp_api.search_library_songs(name):
-            if s.get("catalog_id") == catalog_id or name.lower() in s.get("name", "").lower():
-                ok, _ = amp_api.remove_from_library(s["id"])
-                return ok
+        library_id = _library_id(catalog_id)
+        if library_id:
+            ok, _ = amp_api.remove_from_library(library_id)
+            return ok
         time.sleep(2.0)
     return False
 
@@ -210,7 +210,7 @@ class TestLiveApiGate:
             assert removed, f"remove_track failed: {rmsg}"
 
             assert _remove_song_from_library(
-                song["id"], song["name"]
+                song["id"]
             ), "added song never became removable from the library (indexing lag)"
             added_to_library = False
         finally:
@@ -221,7 +221,7 @@ class TestLiveApiGate:
             if fid:
                 amp_api.delete_folder(fid)
             if added_to_library:
-                _remove_song_from_library(song["id"], song["name"])
+                _remove_song_from_library(song["id"])
 
     def test_rating_roundtrip(self):
         """Love + verify the love/dislike surface WITHOUT clobbering a rating you
