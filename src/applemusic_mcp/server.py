@@ -48,7 +48,7 @@ from .auth import (
 )
 from . import applescript as asc
 from . import amp_api
-from .track_cache import get_track_cache, get_cache_dir
+from .track_cache import _normalize_name_key, get_cache_dir, get_track_cache
 from . import audit_log
 from . import __version__ as _pkg_version
 from . import paths
@@ -1726,7 +1726,7 @@ def _playlist_add_api(
     # De-dup against what's already in the playlist (unless allow_duplicates), so a
     # repeated add doesn't silently stack copies — the native path does this too.
     existing_ids: set = set()
-    existing_names: set = set()
+    existing_songs: set = set()
     if not allow_duplicates:
         current = amp_api.get_tracks(pid)
         if current is None:
@@ -1741,23 +1741,21 @@ def _playlist_add_api(
             if t.get("catalog_id"):
                 existing_ids.add(str(t["catalog_id"]))
             if t.get("name"):
-                existing_names.add(t["name"].strip().lower())
+                existing_songs.add(_normalize_name_key(t["name"], t.get("artist")))
 
     items: list = []  # str catalog id, or (id, "library-songs") for a library song
     added_names: list[str] = []
     errors: list[str] = []
     skipped: list[str] = []
 
-    def _dup(cid: str = "", nm: str = "") -> bool:
-        return bool(
-            (cid and str(cid) in existing_ids) or (nm and nm.strip().lower() in existing_names)
-        )
+    def _dup(cid: str = "", song_key: str = "") -> bool:
+        return bool(cid and str(cid) in existing_ids) or song_key in existing_songs
 
     for r in _resolve_track(track, artist):
         if r.error:
             errors.append(r.error)
         elif r.input_type == InputType.CATALOG_ID:
-            if _dup(cid=r.value):
+            if _dup(r.value):
                 skipped.append(f"track {r.value} (already in the playlist)")
                 continue
             if not auto_add:
@@ -1817,7 +1815,7 @@ def _playlist_add_api(
                         errors.append(_THROTTLED_REASON)
                         break
                     errors.append(f"{r.value}: not found in catalog")
-            elif _dup(cid=hit.get("id"), nm=hit.get("name")):
+            elif _dup(hit.get("id"), _normalize_name_key(hit["name"], hit.get("artist"))):
                 skipped.append(f"{hit.get('name')} - {hit.get('artist')} (already in the playlist)")
             else:
                 cid = hit.get("id")
@@ -1825,7 +1823,7 @@ def _playlist_add_api(
                 added_names.append(f"{hit.get('name')} - {hit.get('artist')}")
                 if cid:
                     existing_ids.add(str(cid))
-                existing_names.add((hit.get("name") or "").strip().lower())
+                existing_songs.add(_normalize_name_key(hit["name"], hit.get("artist")))
         else:
             errors.append(f"{r.value}: unsupported id type for add")
     if not items:
@@ -4554,7 +4552,7 @@ def _playlist_add_preview(
     # write time. Best-effort: without an api_id we simply can't diff, and saying
     # so is better than implying the playlist is empty.
     existing_ids: set[str] = set()
-    existing_names: set[str] = set()
+    existing_songs: set[str] = set()
     dup_known = False
     if resolved.api_id:
         current = amp_api.get_tracks(resolved.api_id)
@@ -4563,7 +4561,7 @@ def _playlist_add_preview(
             if t.get("catalog_id"):
                 existing_ids.add(str(t["catalog_id"]))
             if t.get("name"):
-                existing_names.add(t["name"].strip().lower())
+                existing_songs.add(_normalize_name_key(t["name"], t.get("artist")))
 
     would_add: list[dict] = []
     would_skip: list[str] = []
@@ -4615,7 +4613,8 @@ def _playlist_add_preview(
             name = libs[0].get("name", r.value)
             cid = libs[0].get("catalog_id") or ""
             if not allow_duplicates and (
-                (cid and str(cid) in existing_ids) or name.strip().lower() in existing_names
+                (cid and str(cid) in existing_ids)
+                or _normalize_name_key(name, libs[0].get("artist")) in existing_songs
             ):
                 would_skip.append(f"{name} - {libs[0].get('artist', '')} (already in {dest!r})")
                 continue
@@ -4642,7 +4641,8 @@ def _playlist_add_preview(
         name = attrs.get("name", "")
         cid = song.get("id", "")
         if not allow_duplicates and (
-            str(cid) in existing_ids or name.strip().lower() in existing_names
+            str(cid) in existing_ids
+            or _normalize_name_key(name, attrs.get("artistName")) in existing_songs
         ):
             would_skip.append(f"{name} - {attrs.get('artistName', '')} (already in {dest!r})")
             continue

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+
+import pytest
+
 import applemusic_mcp.server as server
 
 # -- HIGH: destructive web ops must not destroy the wrong playlist ----------
@@ -143,6 +147,62 @@ def test_playlist_add_api_auto_add_on_searches_catalog(monkeypatch):
     )
     out = server._playlist_add_api("Mix", "New Song", auto_add=True)
     assert added["items"] == ["999"] and "New Song" in out
+
+
+HURT_NIN = {"id": "i.nin", "catalog_id": "1440837096", "name": "Hurt", "artist": "Nine Inch Nails"}
+HURT_CASH = {"id": "i.cash", "catalog_id": "1440650428", "name": "Hurt", "artist": "Johnny Cash"}
+
+
+@pytest.mark.parametrize("auto_add", [True, False])
+@pytest.mark.parametrize(
+    "in_playlist, wanted, sent",
+    [
+        ([HURT_NIN], [HURT_CASH], [HURT_CASH["catalog_id"]]),
+        ([], [HURT_NIN, HURT_CASH], [HURT_NIN["catalog_id"], HURT_CASH["catalog_id"]]),
+        ([{**HURT_NIN, "catalog_id": "1422648512"}], [HURT_NIN], []),
+    ],
+    ids=["other artist in playlist", "two artists in one add", "same artist, other edition"],
+)
+def test_playlist_add_off_macos_compares_title_and_artist(
+    in_playlist, wanted, sent, auto_add, monkeypatch
+):
+    songs = [HURT_NIN, HURT_CASH]
+    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+    monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: in_playlist)
+    monkeypatch.setattr(server.amp_api, "search_library_songs", lambda q, n=25: songs)
+    monkeypatch.setattr(
+        server.amp_api,
+        "search_catalog_songs",
+        lambda q, n=5: [{**s, "id": s["catalog_id"]} for s in songs],
+    )
+    monkeypatch.setattr(
+        server,
+        "_search_catalog_songs",
+        lambda q, limit=5: [
+            {
+                "id": s["catalog_id"],
+                "attributes": {"name": s["name"], "artistName": s["artist"]},
+            }
+            for s in songs
+        ],
+    )
+    posted = []
+    monkeypatch.setattr(
+        server.amp_api, "add_tracks", lambda pid, items: posted.extend(items) or (True, "")
+    )
+    add = {
+        "action": "add",
+        "playlist": "p.1",
+        "track": json.dumps([{"name": s["name"], "artist": s["artist"]} for s in wanted]),
+        "auto_add": auto_add,
+    }
+
+    preview = server.playlist(**add, dry_run=True)
+    assert posted == []
+    server.playlist(**add)
+
+    assert posted == sent
+    assert [s["catalog_id"] for s in songs if s["catalog_id"] in preview] == sent
 
 
 # -- MEDIUM: native catalog->playlist attach must `duplicate` AT MOST ONCE ---
@@ -346,8 +406,6 @@ def test_confirm_swap_track_requires_exact_name(monkeypatch):
 def test_get_config_dir_raises_clean_error(monkeypatch):
     """An unwritable APPLEMUSIC_MCP_HOME (or root-owned mount) should give an
     actionable message, not a raw OSError traceback."""
-    import pytest
-
     import applemusic_mcp.auth as auth
 
     def boom(*a, **k):
