@@ -5067,19 +5067,28 @@ class TestCatalogIdAddRespectsAutoAdd:
 
     def test_playlist_id_add_reports_a_song_apple_dropped(self, one_song_playlist):
         rig = one_song_playlist
-        for song_id, name in (("i.b", "B"), ("i.c", "C")):
+        songs = [
+            {"id": song_id, "attributes": {"name": name, "artistName": "Sade"}}
+            for song_id, name in (("i.b", "Babyfather"), ("i.c", "Cherish the Day"))
+        ]
+        rig.http.get(
+            f"{server.BASE_URL}/me/library/search",
+            json={"results": {"library-songs": {"data": songs}}},
+        )
+        for song in songs:
             rig.http.get(
-                f"{server.BASE_URL}/me/library/songs/{song_id}",
-                json={"data": [{"attributes": {"name": name}}]},
+                f"{server.BASE_URL}/me/library/songs/{song['id']}", json={"data": [song]}
             )
         self._then_playlist_reads(rig, json={"data": [{"id": "i.a"}, {"id": "i.c"}]})
 
-        result = server.playlist(action="add", playlist="p.test", track="i.b,i.c")
+        result = server.playlist(
+            action="add", playlist="p.test", track="Babyfather,Cherish the Day"
+        )
 
         assert "Added 1 track(s)" in result
-        assert "1 track(s) were NOT added" in result and "✗ i.b" in result
+        assert "1 track(s) were NOT added" in result and "✗ Babyfather - Sade" in result
         audit = server.config(action="audit-log")
-        assert "i.c" in audit and "i.b" not in audit
+        assert "Cherish the Day" in audit and "Babyfather" not in audit
 
     def test_playlist_id_add_waits_for_a_song_apple_lists_late(self, one_song_playlist):
         rig = one_song_playlist
@@ -5096,7 +5105,7 @@ class TestCatalogIdAddRespectsAutoAdd:
 
     @pytest.mark.parametrize(
         "reread",
-        [{"json": {"data": [{"id": "i.a"}]}}, {"json": {"data": []}}, {"status": 500}],
+        [{"json": {"data": [{"id": "i.a"}]}}, {"status": 404}, {"status": 500}],
         ids=["dropped", "empty", "unreadable"],
     )
     def test_off_macos_album_swap_keeps_the_old_song_unless_the_new_one_landed(
