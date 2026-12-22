@@ -5060,12 +5060,12 @@ class TestCatalogIdAddRespectsAutoAdd:
     @pytest.mark.parametrize(
         "call",
         [
-            lambda: server.library(action="remove", track="Hey Jude"),
-            lambda: server.library(action="rate", rate_action="love", track="Hey Jude"),
             lambda: server._playback_play(track="Hey Jude"),
             lambda: server._queue_resolve_catalog_id("Hey Jude"),
+            lambda: server.library(action="rate", rate_action="love", track="Hey Jude"),
+            lambda: server.library(action="remove", track="Hey Jude"),
         ],
-        ids=["remove", "rate", "play", "queue"],
+        ids=["play", "queue", "rate", "remove"],
     )
     def test_failed_search_does_not_crash_the_other_tools(self, call, rig):
         rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
@@ -5078,16 +5078,24 @@ class TestCatalogIdAddRespectsAutoAdd:
 
         assert any(searches.match(c.request.url) for c in rig.http.calls)
 
-    @pytest.mark.parametrize("dry_run", [False, True], ids=["add", "preview"])
-    def test_rate_limit_stops_the_library_searches_off_macos(self, dry_run, rig):
+    @pytest.mark.parametrize(
+        "auto_add, dry_run, url",
+        [
+            (False, False, f"{server.amp_api.AMP}/me/library/search"),
+            (False, True, f"{server.amp_api.AMP}/me/library/search"),
+            (True, True, f"{server.BASE_URL}/catalog/us/search"),
+        ],
+        ids=["library-add", "library-preview", "catalog-preview"],
+    )
+    def test_rate_limit_stops_the_searches_off_macos(self, auto_add, dry_run, url, rig):
         rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
-        search = rig.http.get(f"{server.amp_api.AMP}/me/library/search", status=429)
+        search = rig.http.upsert("GET", url, status=429)
 
         result = server.playlist(
             action="add",
             playlist="p.test",
             track="Hey Jude,Let It Be",
-            auto_add=False,
+            auto_add=auto_add,
             dry_run=dry_run,
         )
 
