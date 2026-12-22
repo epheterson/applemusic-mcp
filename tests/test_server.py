@@ -4998,15 +4998,17 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert {song["id"] for song in attached["data"]} == {"i.mine", "i.jude"}
         assert "Could not find 'Let It Be'" in result
 
-    def test_rate_limit_stops_the_name_lookups(self, rig):
-        rig.http.get(f"{server.BASE_URL}/me/library/search", status=429)
-        search = rig.http.replace("GET", f"{server.BASE_URL}/catalog/us/search", status=429)
+    @pytest.mark.parametrize("catalog", [{"status": 429}, {"json": {"results": {}}}])
+    def test_rate_limit_stops_the_name_lookups(self, catalog, rig):
+        library = rig.http.get(f"{server.BASE_URL}/me/library/search", status=429)
+        rig.http.replace("GET", f"{server.BASE_URL}/catalog/us/search", **catalog)
 
-        result = server.playlist(action="add", playlist="p.test", track="i.a,Hey Jude,Let It Be")
+        result = server.playlist(action="add", playlist="p.test", track="Hey Jude,Let It Be,i.a")
 
-        assert search.call_count == 1
-        assert "Stopped at Hey Jude" in result and "rate-limiting" in result
-        assert "Could not find" not in result
+        assert library.call_count == 1
+        assert "Hey Jude: it and any names after it were not added" in result
+        assert "rate-limiting" in result and "Could not find" not in result
+        assert "Added 1 track(s)" in result
 
     def test_an_unowned_song_takes_one_lookup(self, rig):
         self._apple_says_owned(rig)

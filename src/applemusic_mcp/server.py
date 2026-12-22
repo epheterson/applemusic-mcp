@@ -2794,6 +2794,7 @@ def _search_library_songs(query: str, limit: int = 5) -> list[dict]:
             params={"term": query, "types": "library-songs", "limit": min(limit, 25)},
             timeout=REQUEST_TIMEOUT,
         )
+        amp_api.note_status(response.status_code, amp_api.API)
         if response.status_code == 200:
             data = response.json()
             return data.get("results", {}).get("library-songs", {}).get("data", [])
@@ -2816,7 +2817,7 @@ def _find_track_id(name: str, artist: str = "") -> tuple[str | None, str | None,
         Tuple of (library_id, catalog_id, display_name)
         - If in library: (library_id, None, "Name - Artist")
         - If in catalog only: (None, catalog_id, "Name - Artist")
-        - If not found: (None, None, "")
+        - If not found or rate-limited: (None, None, "")
     """
     search_term = f"{name} {artist}".strip() if artist else name
 
@@ -2838,6 +2839,9 @@ def _find_track_id(name: str, artist: str = "") -> tuple[str | None, str | None,
         library_id = song.get("id", "")
         display = f"{song_name} - {song_artist}"
         return library_id, None, display
+
+    if not library_songs and amp_api.throttled_recently(rail=amp_api.API):
+        return None, None, ""
 
     # 2. Fall back to catalog
     catalog_songs = _search_catalog_songs(search_term, limit=5)
@@ -5168,7 +5172,6 @@ def _playlist_add(
     # === API mode (playlist by ID) ===
     try:
         headers = get_headers()
-        # In API mode with names, search library first, then catalog
         for track_obj in names_list:
             name = track_obj["name"]
             track_artist = track_obj["artist"]
@@ -5179,8 +5182,11 @@ def _playlist_add(
             elif catalog_id:
                 ids_list.append(catalog_id)
                 steps.append(f"Found in catalog: {display}")
-            elif amp_api.throttled_recently():
-                steps.append(f"  Warning: {_throttled_at_msg(name)}")
+            elif amp_api.throttled_recently(rail=amp_api.API):
+                steps.append(
+                    f"  Warning: Stopped looking up names at {name}: it and any names after it "
+                    f"were not added to the playlist. {_THROTTLED_REASON}"
+                )
                 break
             else:
                 steps.append(f"Could not find '{name}' in library or catalog")
