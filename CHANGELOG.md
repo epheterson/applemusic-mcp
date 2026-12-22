@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.24.2] - 2026-12-22
 
-Adding songs by ID no longer touches your library unless you allow it. Thanks to [@brzzdev](https://github.com/brzzdev) for finding these and for [#99](https://github.com/epheterson/applemusic-mcp/pull/99), [#100](https://github.com/epheterson/applemusic-mcp/pull/100) and [#101](https://github.com/epheterson/applemusic-mcp/pull/101).
+Adding songs by ID no longer touches your library unless you allow it. Thanks to [@brzzdev](https://github.com/brzzdev) for finding these and for [#99](https://github.com/epheterson/applemusic-mcp/pull/99), [#100](https://github.com/epheterson/applemusic-mcp/pull/100), [#101](https://github.com/epheterson/applemusic-mcp/pull/101) and [#107](https://github.com/epheterson/applemusic-mcp/pull/107).
 
 ### Changed
 
@@ -16,7 +16,8 @@ Adding songs by ID no longer touches your library unless you allow it. Thanks to
 ### Fixed
 
 - **Library adds are reported** in the output and audit log when adding by ID or name, even if the playlist add then fails ([#97](https://github.com/epheterson/applemusic-mcp/issues/97)).
-- **A rate limit stops the batch** and names the song or ID it stopped at.
+- **A rate limit stops the batch** instead of retrying Apple for every song left.
+- **A sign-in token pasted with a space or line break** now works, and no longer appears in full in error messages ([#107](https://github.com/epheterson/applemusic-mcp/pull/107)).
 - **Swapping a song** keeps the old one unless the new one is confirmed.
 - **Adding by playlist ID on macOS** stops when it can't check for duplicates, instead of adding anyway ([#96](https://github.com/epheterson/applemusic-mcp/issues/96)).
 - **Older songs work by ID.** IDs with 7 or 8 digits were searched for as titles.
