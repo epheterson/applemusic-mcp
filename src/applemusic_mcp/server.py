@@ -5325,12 +5325,17 @@ def _playlist_add(
             )
         response.raise_for_status()
 
-        success, updated = _get_playlist_track_names(resolved.api_id)
-        # An empty re-read can be Apple lagging behind the add, not a dropped song.
-        confirmed = success and bool(updated)
-        stored = {t["id"] for t in updated} if confirmed else set(library_ids)
-        landed = [lid for lid in library_ids if lid in stored]
-        dropped = [track_info.get(lid, lid) for lid in library_ids if lid not in stored]
+        # Apple's reads lag its writes, so a song has to stay missing to count as dropped.
+        for attempt in range(_VERIFY_ATTEMPTS):
+            if attempt > 0:
+                time.sleep(_VERIFY_DELAY_S)
+            success, updated = _get_playlist_track_names(resolved.api_id)
+            stored = {t["id"] for t in updated} if success else set()
+            if not success or stored.issuperset(library_ids):
+                break
+        confirmed = bool(stored)
+        landed = [lid for lid in library_ids if lid in stored or not confirmed]
+        dropped = [track_info.get(lid, lid) for lid in library_ids if lid not in landed]
         note = "" if confirmed else " (accepted by Apple but not confirmed yet)"
         steps.append(f"Added {len(landed)} track(s) to playlist{note}")
         if dropped:

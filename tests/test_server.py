@@ -5066,7 +5066,6 @@ class TestCatalogIdAddRespectsAutoAdd:
         rig.http.get(tracks, **response)
 
     def test_playlist_id_add_reports_a_song_apple_dropped(self, one_song_playlist):
-        """#103: Apple answered 204 without storing i.b, and it was reported as added."""
         rig = one_song_playlist
         for song_id, name in (("i.b", "B"), ("i.c", "C")):
             rig.http.get(
@@ -5082,10 +5081,23 @@ class TestCatalogIdAddRespectsAutoAdd:
         audit = server.config(action="audit-log")
         assert "i.c" in audit and "i.b" not in audit
 
+    def test_playlist_id_add_waits_for_a_song_apple_lists_late(self, one_song_playlist):
+        rig = one_song_playlist
+        rig.http.get(
+            f"{server.BASE_URL}/me/library/songs/i.b", json={"data": [{"attributes": self.SONG}]}
+        )
+        self._then_playlist_reads(rig, json={"data": [{"id": "i.a"}]})
+        self._then_playlist_reads(rig, json={"data": [{"id": "i.a"}, {"id": "i.b"}]})
+
+        result = server.playlist(action="add", playlist="p.test", track="i.b")
+
+        assert "Added 1 track(s)" in result and "NOT added" not in result
+        assert "i.b" in server.config(action="audit-log")
+
     @pytest.mark.parametrize(
         "reread",
         [{"json": {"data": [{"id": "i.a"}]}}, {"json": {"data": []}}, {"status": 500}],
-        ids=["dropped", "lagging", "unreadable"],
+        ids=["dropped", "empty", "unreadable"],
     )
     def test_off_macos_album_swap_keeps_the_old_song_unless_the_new_one_landed(
         self, reread, one_song_playlist
