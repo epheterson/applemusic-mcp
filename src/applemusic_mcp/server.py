@@ -3266,6 +3266,7 @@ def _auto_search_and_add_to_playlist(
         Tuple of (success, result_message, steps_log)
     """
     steps = []
+    library_added = ""
     catalog_search = f"{track_name} {artist}" if artist else track_name
 
     try:
@@ -3298,15 +3299,14 @@ def _auto_search_and_add_to_playlist(
         steps.append(f"Found in catalog: {found_name} - {found_artist}")
 
         # Add to library via API
-        add_response = requests.post(
-            f"{BASE_URL}/me/library",
-            headers=headers,
-            params={"ids[songs]": catalog_id},
-            timeout=REQUEST_TIMEOUT,
+        success, msg = _add_catalog_song_to_library(
+            _CatalogSong(catalog_id, found_name, found_artist, library_id="")
         )
-
-        if add_response.status_code not in (200, 202):
-            return False, f"Failed to add to library (status {add_response.status_code})", steps
+        if not success:
+            return False, f"library add not confirmed: {msg}", steps
+        library_added = (
+            f"Added '{found_name}' to your library, but adding it to the playlist hit a problem: "
+        )
 
         # Attach the now-in-library track to the playlist via the rail that can
         # ACTUALLY write that KIND of playlist (classified by origin):
@@ -3323,7 +3323,7 @@ def _auto_search_and_add_to_playlist(
         if not pl:
             return (
                 False,
-                f"Could not find playlist '{playlist_name}' in your library "
+                f"{library_added}Could not find playlist '{playlist_name}' in your library "
                 "(a just-created playlist can take a moment to sync before it's addable)",
                 steps,
             )
@@ -3333,8 +3333,8 @@ def _auto_search_and_add_to_playlist(
         if kind == "apple":
             return (
                 False,
-                f"'{playlist_name}' is an Apple-curated playlist — you can't add your "
-                "own tracks to it (it's Apple's content, not editable on any path).",
+                f"{library_added}'{playlist_name}' is an Apple-curated playlist — you can't add "
+                "your own tracks to it (it's Apple's content, not editable on any path).",
                 steps,
             )
 
@@ -3354,7 +3354,7 @@ def _auto_search_and_add_to_playlist(
                 )
             return (
                 False,
-                f"Failed to add to playlist (status {pl_add_response.status_code})",
+                f"{library_added}Failed to add to playlist (status {pl_add_response.status_code})",
                 steps,
             )
 
@@ -3364,8 +3364,8 @@ def _auto_search_and_add_to_playlist(
         if not APPLESCRIPT_AVAILABLE:  # pragma: no cover  # off-mac uses _playlist_add_api
             return (
                 False,
-                f"'{playlist_name}' was created in Music.app; the web API can't modify "
-                "it. Adding to it currently requires macOS.",
+                f"{library_added}'{playlist_name}' was created in Music.app; the web API can't "
+                "modify it. Adding to it currently requires macOS.",
                 steps,
             )
         # Don't nudge "Update Cloud Library" UP FRONT: measured A/B, nudging at t=0
@@ -3406,7 +3406,7 @@ def _auto_search_and_add_to_playlist(
                     if ok2:
                         added = True
                     elif "Track not found" not in res2:
-                        return False, _attach_error(found_name, res2), steps
+                        return False, library_added + _attach_error(found_name, res2), steps
                     # else: not findable yet — safe to retry the add next loop
                 if added and _verify_track_in_playlist(
                     playlist_name, found_name, found_artist or ""
@@ -3448,7 +3448,7 @@ def _auto_search_and_add_to_playlist(
         )
 
     except Exception as e:
-        return False, f"Error: {str(e)}", steps
+        return False, f"{library_added}Error: {str(e)}", steps
 
 
 def _rate_song_api(song_id: str, rating: str) -> tuple[bool, str]:

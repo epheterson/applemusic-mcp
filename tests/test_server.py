@@ -4817,6 +4817,46 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert "Added to your library" in result
         assert "ADD TO LIBRARY: 1 track(s)" in server.config(action="audit-log")
 
+    @pytest.mark.parametrize(
+        "found, attach, reason",
+        [
+            (False, {}, "Could not find playlist 'Test'"),
+            (True, {"status": 500}, "status 500"),
+            (True, {"body": requests.exceptions.ReadTimeout("timed out")}, "timed out"),
+        ],
+        ids=["playlist-not-found", "refused", "timeout"],
+    )
+    def test_library_add_by_name_is_reported_when_the_playlist_add_fails(
+        self, found, attach, reason, rig
+    ):
+        rig.http.get(
+            f"{server.BASE_URL}/catalog/us/search",
+            json={"results": {"songs": {"data": [{"id": "1095574708", "attributes": self.SONG}]}}},
+        )
+        test_playlist = {"id": "p.test", "attributes": {"name": "Test", "canEdit": True}}
+        rig.http.replace(
+            "GET",
+            re.compile(r"https://[^/]+/v1/me/library/playlists(\?|$)"),
+            json={"data": [test_playlist] if found else []},
+        )
+        if attach:
+            rig.http.replace(
+                "POST",
+                re.compile(r"https://[^/]+/v1/me/library/playlists/p\.test/tracks"),
+                **attach,
+            )
+
+        result = server.playlist(
+            action="add", playlist="Test", track="Gymnopédie No. 1", auto_add=True
+        )
+
+        assert reason in result
+        assert "Added 'Gymnopédie No. 1' to your library" in result
+        audit = server.config(action="audit-log")
+        assert "ADD TO LIBRARY: 1 track(s)" in audit
+        assert "Gymnopédie No. 1 - Philippe Entremont" in audit
+        assert "ADD TO PLAYLIST" not in audit
+
     @pytest.mark.parametrize("playlist", ["Test", "p.test"])
     @pytest.mark.parametrize(
         "error",
