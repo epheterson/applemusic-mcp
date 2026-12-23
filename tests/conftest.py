@@ -3,12 +3,18 @@
 import json
 import os
 import socket
+import subprocess
 from unittest.mock import patch
 
 import pytest
 
+_real_popen_init = subprocess.Popen.__init__
 _real_socket_connect = socket.socket.connect
 _LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "0.0.0.0"}
+
+
+def live_gate_set():
+    return bool(os.environ.get("TEST_API") or os.environ.get("TEST_UI"))
 
 
 @pytest.fixture(autouse=True)
@@ -72,32 +78,39 @@ def _unrestricted_level(monkeypatch):
     monkeypatch.delenv("APPLEMUSIC_ALLOW_UI", raising=False)
 
 
+def _refuse_osascript(monkeypatch):
+    """Refuse at process launch, which every caller reaches however it imported
+    ``run_applescript``. ``pytest.fail`` isn't an ``Exception``, so code that
+    swallows errors can't hide the refusal."""
+
+    def _guard(self, args, *rest, **kwargs):
+        program = args if isinstance(args, str) else args[0]
+        if "osascript" in str(program):
+            pytest.fail(
+                "Blocked real AppleScript outside a live test — mock run_applescript "
+                "(or the helper that calls it) instead of driving Music.app or Safari. "
+                "Live AppleScript belongs in the ui / ui_live gates."
+            )
+        _real_popen_init(self, args, *rest, **kwargs)
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", _guard)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _block_applescript_without_live_gate():
+    """Covers class, module, and session hooks, which run outside the per-test guard."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        if not live_gate_set():
+            _refuse_osascript(monkeypatch)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _block_live_applescript(request, monkeypatch):
-    """Hard guarantee: no non-live test runs real AppleScript against the user's
-    Music.app. Every AppleScript call funnels through ``asc.run_applescript``;
-    replace it with a guard that raises, so an un-mocked ``asc.*`` call (e.g.
-    ``create_folder``) fails loudly in the test instead of silently mutating the
-    live library. This is the AppleScript analogue of ``_block_external_network``
-    and closes the leak that filled the library with ``My Folder`` / ``Summer
-    Folder`` debris (un-prefixed names the session sweep never matched).
-
-    Tests that exercise AppleScript must mock ``asc.run_applescript`` (or the
-    higher-level ``asc.*`` function) — a per-test ``monkeypatch.setattr`` overrides
-    this guard. Genuine live AppleScript belongs in the ``ui`` / ``ui_live`` gates.
-    The session-scoped debris sweep runs outside this function-scoped guard, so it
-    still cleans up."""
+    """With a live gate set, only ``ui`` / ``ui_live`` tests may run AppleScript."""
     if request.node.get_closest_marker("ui") or request.node.get_closest_marker("ui_live"):
         return
-
-    def _guard(script, *args, **kwargs):
-        raise RuntimeError(
-            "Blocked real AppleScript in a non-live test — mock asc.run_applescript "
-            "(or the asc.* helper) instead of hitting Music.app. Live AppleScript "
-            "belongs in the ui / ui_live gates."
-        )
-
-    monkeypatch.setattr(asc, "run_applescript", _guard)
+    _refuse_osascript(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -205,7 +218,7 @@ def _sweep_test_debris():
 
     Skipped without a live gate, when a match may be the user's own playlist.
     """
-    if not (os.environ.get("TEST_API") or os.environ.get("TEST_UI")):
+    if not live_gate_set():
         return
     if not asc.is_available():
         return

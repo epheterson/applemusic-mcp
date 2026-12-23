@@ -21,12 +21,6 @@ pytestmark = pytest.mark.skipif(
 
 from applemusic_mcp import applescript as asc
 
-# Captured at import time (before conftest's function-scoped _block_live_applescript
-# guard replaces asc.run_applescript). Tests that genuinely exercise
-# run_applescript's own logic restore this real implementation and mock the
-# subprocess boundary instead, so they stay hermetic without hitting osascript.
-_REAL_RUN_APPLESCRIPT = asc.run_applescript
-
 
 class _FakeProc:
     """Minimal stand-in for subprocess.CompletedProcess used to drive
@@ -104,7 +98,6 @@ class TestAppleScriptAvailability:
         """Should run simple AppleScript."""
         import subprocess
 
-        monkeypatch.setattr(asc, "run_applescript", _REAL_RUN_APPLESCRIPT)
         monkeypatch.setattr(
             subprocess, "run", lambda *a, **k: _FakeProc(returncode=0, stdout="hello\n")
         )
@@ -116,7 +109,6 @@ class TestAppleScriptAvailability:
         """Should handle AppleScript expressions."""
         import subprocess
 
-        monkeypatch.setattr(asc, "run_applescript", _REAL_RUN_APPLESCRIPT)
         monkeypatch.setattr(
             subprocess, "run", lambda *a, **k: _FakeProc(returncode=0, stdout="4\n")
         )
@@ -128,7 +120,6 @@ class TestAppleScriptAvailability:
         """Should handle AppleScript errors gracefully."""
         import subprocess
 
-        monkeypatch.setattr(asc, "run_applescript", _REAL_RUN_APPLESCRIPT)
         monkeypatch.setattr(
             subprocess,
             "run",
@@ -841,22 +832,6 @@ tell application "Music"
     end if
 end tell"""
         )
-
-    @classmethod
-    def teardown_class(cls):
-        """Delete the test playlist after the whole class finishes so we
-        don't leave debris in the user's Music library. Best-effort."""
-        try:
-            asc.run_applescript(
-                f"""
-tell application "Music"
-    try
-        delete (first user playlist whose name is "{cls.TEST_PLAYLIST}")
-    end try
-end tell"""
-            )
-        except Exception:
-            pass
 
     def test_artist_exact_match_preferred_over_contains(self):
         """Should prefer exact artist match over partial contains match.
