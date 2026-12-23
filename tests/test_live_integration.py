@@ -90,7 +90,7 @@ def _probe_catalog_song() -> dict:
     storefront. Skips (not fails) if the catalog search can't resolve one —
     that's an environment problem, not a regression."""
     for term in ("Bohemian Rhapsody Queen", "Billie Jean Michael Jackson", "Yesterday Beatles"):
-        songs = server._search_or_empty(amp_api.search_catalog_songs, term, 1)
+        songs = amp_api.search_catalog_songs(term, 1)
         if songs:
             return songs[0]
     pytest.skip("catalog search resolved no probe song (storefront/network)")
@@ -120,7 +120,7 @@ def _fresh_library_probe() -> dict:
     round-trip only ever touches a song we add (never deletes one they own).
     Skips cleanly if every candidate is already in the library."""
     for term in _PROBE_TERMS:
-        for song in server._search_or_empty(amp_api.search_catalog_songs, term, 3):
+        for song in amp_api.search_catalog_songs(term, 3):
             if not _library_id(song["id"]):
                 return song
     pytest.skip(

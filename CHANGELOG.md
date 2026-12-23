@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Adding songs to a playlist is now one piece of code instead of four, so every way of adding follows the same rules and `dry_run` can't disagree with the real add. Thanks to [@brzzdev](https://github.com/brzzdev), whose reports, fixes and tests this is built from.
+Adding songs to a playlist is now one piece of code instead of four, so every way of adding follows the same rules and `dry_run` runs the same steps, stopped before anything is written. (By name on macOS the Music app still picks the song, so a preview can differ there.) Thanks to [@brzzdev](https://github.com/brzzdev), whose reports, fixes and tests this is built from.
 
 ### Fixed
 

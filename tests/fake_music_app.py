@@ -69,6 +69,8 @@ class FakeMusicApp:
             hits = [t for t in self.library if t["id"] == track_id]
         else:
             hits = self.find_tracks(track_name, artist or "")[1]
+            hits = [t for t in hits if (album or "").casefold() in t["album"].casefold()]
+            hits.sort(key=lambda t: t["artist"].casefold() != (artist or "").casefold())
         if not hits:
             return False, f"Track not found: {track_name}"
         if self.reverted_adds:

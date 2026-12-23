@@ -4720,11 +4720,18 @@ class TestPlaylistAddIdsAppleScriptMode:
         assert music.playlist == [song]
         assert "POST" not in [c.request.method for c in responses_lib.calls]
 
+    @pytest.mark.parametrize(
+        "synced, reason",
+        [
+            ([], "Hey Jude: not in Music.app on this Mac yet"),
+            ([track("Hey Jude", "Beatles")], "Hey Jude: Music refused the add"),
+        ],
+        ids=["never-syncs", "refused"],
+    )
     @responses_lib.activate
     def test_catalog_id_add_fails(
-        self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
+        self, synced, reason, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
-        """Line 3564-3565: add_track_to_playlist fails for catalog ID."""
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, [{"name": "My PL"}]))
@@ -4742,7 +4749,10 @@ class TestPlaylistAddIdsAppleScriptMode:
             json={"data": [{"attributes": {"name": "Hey Jude", "artistName": "Beatles"}}]},
             status=200,
         )
-        FakeMusicApp([]).install(monkeypatch, server.asc)
+        music = FakeMusicApp([], syncing=synced).install(monkeypatch, server.asc)
+        monkeypatch.setattr(
+            server.asc, "add_track_to_playlist", lambda *a, **k: (False, "Music refused the add")
+        )
         monkeypatch.setattr(server, "_SYNC_POLL_BUDGET_S", 0)
         monkeypatch.setattr(
             server,
@@ -4757,7 +4767,7 @@ class TestPlaylistAddIdsAppleScriptMode:
         )
         _library_search_finds_nothing()
         result = server._playlist_add("My PL", "1234567890", auto_add=True)
-        assert "Hey Jude: not in Music.app on this Mac yet" in result
+        assert reason in result and music.playlist == []
 
     @responses_lib.activate
     def test_catalog_id_verify_false_no_verify(
@@ -6441,7 +6451,8 @@ class TestDryRunFidelity:
             "_resolve_playlist",
             lambda p: server.ResolvedPlaylist(raw_input=p, api_id="p.1", applescript_name="P"),
         )
-        monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: [])
+        old = {"relationship_id": "i.old", "name": "Old", "artist": "X"}
+        monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: [old])
         monkeypatch.setattr(server.amp_api, "search_library_songs", lambda q, n: [])
         FakeMusicApp([], playlist=[track("Old", "X")]).install(monkeypatch, server.asc)
         result = server.playlist(

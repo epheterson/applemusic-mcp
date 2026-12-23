@@ -415,15 +415,19 @@ def _fake_resolved(api_id="p.1", name="Jazz"):
 def test_offmac_swap_aborts_when_confirm_fails(track, monkeypatch):
     """Off-mac there's no native verify; if the strict confirm can't find the exact
     track, the old track is NOT removed."""
-    _WebPlaylistStore(monkeypatch, ("i.old", "1", "Old Song", "Somebody"))
-    monkeypatch.setattr(
-        server, "_playlist_add_report", lambda *a, **k: report(("added", "Coltrane"))
-    )
-    monkeypatch.setattr(server, "_confirm_swap_track", lambda *a, **k: False)
+    store = _WebPlaylistStore(monkeypatch, ("i.old", "1", "Old Song", "Somebody"))
+
+    def add(*args, **kwargs):
+        store._add("p.1", ["2"])
+        return report(("added", "Coltrane"))
+
+    asked = []
+    monkeypatch.setattr(server, "_playlist_add_report", add)
+    monkeypatch.setattr(server, "_confirm_swap_track", lambda *a, **k: asked.append(a) or False)
     removed = []
     monkeypatch.setattr(server, "_playlist_remove_api", lambda p, t, **k: removed.append(t) or "rm")
     out = server.playlist(action="add", playlist="Jazz", track=track, replace="Old Song")
-    assert "aborted" in out.lower() and removed == []
+    assert "aborted" in out.lower() and removed == [] and asked
 
 
 def test_offmac_swap_removes_old_after_confirm(monkeypatch):
