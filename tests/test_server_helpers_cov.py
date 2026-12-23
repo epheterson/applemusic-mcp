@@ -1279,15 +1279,15 @@ class TestSearchLibrarySongs:
         assert result[0]["id"] == "i.lib1"
 
     @responses.activate
-    def test_returns_empty_on_error(self, mock_config_dir, mock_developer_token, mock_user_token):
+    def test_raises_on_error(self, mock_config_dir, mock_developer_token, mock_user_token):
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         responses.add(
             responses.GET,
             "https://api.music.apple.com/v1/me/library/search",
             status=500,
         )
-        result = server._search_library_songs("anything")
-        assert result == []
+        with pytest.raises(server.amp_api.SearchError, match="status 500"):
+            server._search_library_songs("anything")
 
 
 # ---------------------------------------------------------------------------
@@ -1842,7 +1842,7 @@ class TestAutoSearchAndAddToPlaylist:
         )
         monkeypatch.setattr(server.asc, "update_cloud_library", lambda: (True, "ok"))
         # the catalog track is "synced locally" so the poll breaks and we attach
-        monkeypatch.setattr(server.asc, "find_library_track", lambda n, a, alb="": (True, f"{n}|||{a}"))
+        monkeypatch.setattr(server.asc, "find_library_track", lambda n, a: (True, f"{n}|||{a}"))
         # the web rail must NOT be called for a user-made playlist
         monkeypatch.setattr(
             server.amp_api,
@@ -2377,9 +2377,8 @@ class TestSearchExceptionPaths:
     """server.py:1803-1804, 1830-1831, 1913-1914 — except branches hit when get_headers raises."""
 
     def test_search_catalog_songs_exception(self, mock_config_dir):
-        # No tokens → get_headers() raises → except Exception caught at 1803-1804
-        result = server._search_catalog_songs("test")
-        assert result == []
+        with pytest.raises(server.amp_api.SearchError, match="token not found"):
+            server._search_catalog_songs("test")
 
     def test_search_catalog_albums_exception(self, mock_config_dir):
         # No tokens → get_headers() raises → except Exception caught at 1830-1831
@@ -2387,9 +2386,8 @@ class TestSearchExceptionPaths:
         assert result == []
 
     def test_search_library_songs_exception(self, mock_config_dir):
-        # No tokens → get_headers() raises → except Exception caught at 1913-1914
-        result = server._search_library_songs("test")
-        assert result == []
+        with pytest.raises(server.amp_api.SearchError, match="token not found"):
+            server._search_library_songs("test")
 
 
 class TestFindTrackIdContinue:

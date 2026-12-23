@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import json
+
+import pytest
+
 import applemusic_mcp.server as server
+
+from .fake_music_app import FakeMusicApp, track
 
 # -- HIGH: destructive web ops must not destroy the wrong playlist ----------
 
@@ -107,6 +113,37 @@ def test_playlist_add_api_dedup(monkeypatch):
     assert "already in the playlist" in out.lower()
 
 
+@pytest.mark.parametrize(
+    "track, allow_duplicates, sent",
+    [
+        ("i.owned", False, []),
+        ("i.new,i.new", False, ["i.new"]),
+        ("1110000001,i.new", False, ["i.new"]),
+        ("i.new,1110000001", False, ["i.new"]),
+        ("Rosanna,i.new", False, ["1110000001"]),
+        ("i.owned,i.new,i.new", True, ["i.owned", "i.new", "i.new"]),
+        ("Rosanna,Rosanna", True, ["1110000001", "1110000001"]),
+    ],
+)
+def test_playlist_add_api_dedups_by_library_id(track, allow_duplicates, sent, monkeypatch):
+    in_playlist = {"relationship_id": "i.owned", "catalog_id": "123", "name": "Africa"}
+    rosanna = {"id": "i.new", "catalog_id": "1110000001", "name": "Rosanna", "artist": "Toto"}
+    monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: [in_playlist])
+    monkeypatch.setattr(server.amp_api, "search_library_songs", lambda q, n=25: [rosanna])
+    monkeypatch.setattr(
+        server,
+        "_look_up_catalog_song",
+        lambda cid: (types.SimpleNamespace(library_id="i.new"), ""),
+    )
+    posted = []
+    monkeypatch.setattr(
+        server.amp_api, "add_tracks", lambda pid, items: posted.extend(items) or (True, "")
+    )
+    out = server._playlist_add_api("p.1", track, allow_duplicates=allow_duplicates, auto_add=False)
+    assert [i[0] if isinstance(i, tuple) else i for i in posted] == sent
+    assert ("already in the playlist" in out) is not allow_duplicates
+
+
 def test_playlist_add_api_auto_add_off_skips_catalog(monkeypatch):
     monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda n: ("p.1", None))
     monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: [])
@@ -143,6 +180,62 @@ def test_playlist_add_api_auto_add_on_searches_catalog(monkeypatch):
     )
     out = server._playlist_add_api("Mix", "New Song", auto_add=True)
     assert added["items"] == ["999"] and "New Song" in out
+
+
+HURT_NIN = {"id": "i.nin", "catalog_id": "1440837096", "name": "Hurt", "artist": "Nine Inch Nails"}
+HURT_CASH = {"id": "i.cash", "catalog_id": "1440650428", "name": "Hurt", "artist": "Johnny Cash"}
+
+
+@pytest.mark.parametrize("auto_add", [True, False])
+@pytest.mark.parametrize(
+    "in_playlist, wanted, sent",
+    [
+        ([HURT_NIN], [HURT_CASH], [HURT_CASH["catalog_id"]]),
+        ([], [HURT_NIN, HURT_CASH], [HURT_NIN["catalog_id"], HURT_CASH["catalog_id"]]),
+        ([{**HURT_NIN, "catalog_id": "1422648512"}], [HURT_NIN], []),
+    ],
+    ids=["other artist in playlist", "two artists in one add", "same artist, other edition"],
+)
+def test_playlist_add_off_macos_compares_title_and_artist(
+    in_playlist, wanted, sent, auto_add, monkeypatch
+):
+    songs = [HURT_NIN, HURT_CASH]
+    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+    monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: in_playlist)
+    monkeypatch.setattr(server.amp_api, "search_library_songs", lambda q, n=25: songs)
+    monkeypatch.setattr(
+        server.amp_api,
+        "search_catalog_songs",
+        lambda q, n=5: [{**s, "id": s["catalog_id"]} for s in songs],
+    )
+    monkeypatch.setattr(
+        server,
+        "_search_catalog_songs",
+        lambda q, limit=5: [
+            {
+                "id": s["catalog_id"],
+                "attributes": {"name": s["name"], "artistName": s["artist"]},
+            }
+            for s in songs
+        ],
+    )
+    posted = []
+    monkeypatch.setattr(
+        server.amp_api, "add_tracks", lambda pid, items: posted.extend(items) or (True, "")
+    )
+    add = {
+        "action": "add",
+        "playlist": "p.1",
+        "track": json.dumps([{"name": s["name"], "artist": s["artist"]} for s in wanted]),
+        "auto_add": auto_add,
+    }
+
+    preview = server.playlist(**add, dry_run=True)
+    assert posted == []
+    server.playlist(**add)
+
+    assert posted == sent
+    assert [s["catalog_id"] for s in songs if s["catalog_id"] in preview] == sent
 
 
 # -- MEDIUM: native catalog->playlist attach must `duplicate` AT MOST ONCE ---
@@ -182,7 +275,7 @@ def _stub_attach(monkeypatch, add_calls, verify):
         ),
     )
     monkeypatch.setattr(server.requests, "post", lambda *a, **k: _Resp(202, {}))
-    monkeypatch.setattr(server.asc, "find_library_track", lambda n, a, alb: (True, {}))  # synced
+    monkeypatch.setattr(server.asc, "find_library_track", lambda n, a: (True, {}))  # synced
     monkeypatch.setattr(
         server.amp_api, "resolve_playlist", lambda n, **k: {"id": "p.user", "canEdit": True}
     )
@@ -243,24 +336,27 @@ def test_swap_aborts_when_add_not_confirmed(monkeypatch):
     """If the new track's add can't be confirmed (Music.app revert), the OLD track is
     NOT removed — the Coltrane data-loss case."""
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+    old = track("Old Song", "Somebody")
+    FakeMusicApp([], playlist=[old]).install(monkeypatch, server.asc)
+    monkeypatch.setattr(server, "_resolve_playlist", lambda p: _fake_resolved())
     monkeypatch.setattr(server, "_playlist_add", lambda *a, **k: "Error: did not persist (revert)")
     removed = []
-    monkeypatch.setattr(server, "_playlist_remove", lambda p, t, ar: removed.append(t) or "removed")
+    monkeypatch.setattr(server, "_playlist_remove", lambda *a, **k: removed.append(k) or "removed")
     out = server.playlist(action="add", playlist="Jazz", track="Coltrane", replace="Old Song")
     assert "aborted" in out.lower() and removed == []  # old track kept
 
 
 def test_swap_removes_old_only_after_add_confirms(monkeypatch):
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+    old = track("Old Song", "Somebody")
+    music = FakeMusicApp([], playlist=[old]).install(monkeypatch, server.asc)
     monkeypatch.setattr(
         server, "_playlist_add", lambda *a, **k: "Added Coltrane to Jazz (via Music.app)"
     )
     monkeypatch.setattr(server, "_resolve_playlist", lambda p: _fake_resolved())
     monkeypatch.setattr(server, "_confirm_swap_track", lambda *a, **k: True)
-    removed = []
-    monkeypatch.setattr(server, "_playlist_remove", lambda p, t, ar: removed.append(t) or "Removed")
     out = server.playlist(action="add", playlist="Jazz", track="Coltrane", replace="Old Song")
-    assert "Swapped" in out and removed == ["Old Song"]
+    assert "Swapped" in out and music.playlist == []
 
 
 def test_swap_aborts_when_strict_confirm_fails(monkeypatch):
@@ -268,6 +364,8 @@ def test_swap_aborts_when_strict_confirm_fails(monkeypatch):
     reverted add hiding behind a similar title) → old track kept. The substring-verify
     data-loss fix."""
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+    old = track("Old Song", "Somebody")
+    FakeMusicApp([], playlist=[old]).install(monkeypatch, server.asc)
     monkeypatch.setattr(
         server, "_playlist_add", lambda *a, **k: "Added One to Jazz (via Music.app)"
     )
@@ -282,10 +380,16 @@ def test_swap_aborts_when_strict_confirm_fails(monkeypatch):
 def test_add_landed_is_conservative():
     assert server._add_landed("Added X to Y (via Music.app)") is True
     assert server._add_landed("Added 1 track(s) to 'Not Added Yet':\n  + Not Confirmed") is True
+    assert server._add_landed(
+        "Found in library: Comeback Kid - Sleigh Bells (Reign of Terror)\n"
+        "Added 1 track(s) to playlist"
+    )
     for bad in [
+        "Could not find 'B' on 'X' in library or catalog\nAdded 1 track(s) to playlist",
         "Error: nope",
         "Added 0 track(s) to 'P':\n\n⚠️ 1 track(s) were NOT added",
         "Added 1 track(s) to 'P':\n  + track 1 (accepted by Apple but not confirmed yet)",
+        "Added 1 track(s) to 'P':\n  + A\n  - Could not look up 'B': catalog search failed",
         "Added but did not persist after retry",
         "couldn't confirm",
         "re-run this add",
@@ -299,12 +403,11 @@ def test_add_landed_is_conservative():
 
 
 def _fake_resolved(api_id="p.1", name="Jazz"):
-    import types as _t
-
-    return _t.SimpleNamespace(api_id=api_id, applescript_name=name, error=None, fuzzy_match=None)
+    return server.ResolvedPlaylist(raw_input=name, api_id=api_id, applescript_name=name)
 
 
-def test_offmac_swap_aborts_when_confirm_fails(monkeypatch):
+@pytest.mark.parametrize("track", ["Coltrane", "i.abc"])
+def test_offmac_swap_aborts_when_confirm_fails(track, monkeypatch):
     """Off-mac there's no native verify; if the strict confirm can't find the exact
     track, the old track is NOT removed."""
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
@@ -313,7 +416,7 @@ def test_offmac_swap_aborts_when_confirm_fails(monkeypatch):
     monkeypatch.setattr(server, "_confirm_swap_track", lambda *a, **k: False)
     removed = []
     monkeypatch.setattr(server, "_playlist_remove_api", lambda p, t, ar: removed.append(t) or "rm")
-    out = server.playlist(action="add", playlist="Jazz", track="Coltrane", replace="Old Song")
+    out = server.playlist(action="add", playlist="Jazz", track=track, replace="Old Song")
     assert "aborted" in out.lower() and removed == []
 
 
@@ -346,8 +449,6 @@ def test_confirm_swap_track_requires_exact_name(monkeypatch):
 def test_get_config_dir_raises_clean_error(monkeypatch):
     """An unwritable APPLEMUSIC_MCP_HOME (or root-owned mount) should give an
     actionable message, not a raw OSError traceback."""
-    import pytest
-
     import applemusic_mcp.auth as auth
 
     def boom(*a, **k):

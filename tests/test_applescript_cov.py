@@ -1224,6 +1224,31 @@ def test_add_track_to_playlist(monkeypatch):
     assert asc.add_track_to_playlist("PL", "T") == (False, "Track not found: T")
 
 
+def test_find_tracks_reads_a_recorded_reply(monkeypatch):
+    reply = (
+        "CB42D7AAF48B3099\x1fSong\x1fVM Artist\x1fAlbum\x1f1\x1f1\x1f5067\x1e"
+        "CF81C5B7CB016E1A\x1fSong (Live)\x1fVM Artist\x1fAlbum\x1f1\x1f1\x1f9064"
+    )
+    setrun(monkeypatch, const(True, reply))
+    ok, rows = asc.find_tracks("Song", "VM Artist", "PL")
+    assert ok
+    assert [(r["id"], r["name"], r["milliseconds"]) for r in rows] == [
+        ("CB42D7AAF48B3099", "Song", 5067),
+        ("CF81C5B7CB016E1A", "Song (Live)", 9064),
+    ]
+    setrun(monkeypatch, const(True, ""))
+    assert asc.find_tracks("Song") == (True, [])
+    setrun(monkeypatch, const(True, "ERROR:Playlist not found"))
+    assert asc.find_tracks("Song", playlist_name="PL") == (False, "Playlist not found")
+
+
+def test_add_track_by_id_never_falls_back_to_the_name(monkeypatch):
+    r = setrun(monkeypatch, Recorder(True, "Added"))
+    asc.add_track_to_playlist("PL", "Song", artist="A", track_id="CB42D7AAF48B3099")
+    assert 'persistent ID is "CB42D7AAF48B3099"' in r.calls[-1]
+    assert "name contains \"Song\"" not in r.calls[-1]
+
+
 def test_remove_track_from_playlist(monkeypatch):
     assert asc.remove_track_from_playlist("PL") == (False, "Must provide track_name or track_id")
     setrun(monkeypatch, const(True, "Removed T by A from PL"))
