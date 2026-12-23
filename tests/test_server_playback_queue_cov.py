@@ -1839,6 +1839,7 @@ class TestPlaylistRemove:
         assert "failed" in out.lower() or "Bad input" in out
 
     def test_remove_by_persistent_id(self, monkeypatch):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(
             server,
             "_resolve_playlist",
