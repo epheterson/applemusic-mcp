@@ -25,6 +25,7 @@ Adding songs by ID no longer touches your library unless you allow it. Thanks to
 - **Adding to a Music app playlist** skips a song when its duplicate check fails, instead of adding it anyway.
 - **A same-named song by another artist** is no longer called an exact match, and adding to your library by name won't take it.
 - **Playing a song** says so only once Music has switched to it, and a failed queue call explains how to use the Music app instead.
+- **Music on macOS 27:** searching in the app, playing one song from an album page, and shuffling an album work with its new layout.
 - **The default test run** no longer deletes test-named playlists from your Music library; live runs (`TEST_API`, `TEST_UI`) still clean them up ([#98](https://github.com/epheterson/applemusic-mcp/issues/98)).
 
 ## [0.24.1] - 2026-12-10

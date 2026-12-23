@@ -136,6 +136,15 @@ def test_ui_catalog_search_returns_results():
     asc.ui_clear_search()
     assert ok, f"UI search failed: {why}"
     assert results, "UI search returned no results"
+    assert any(r["type"] == "Song" and r["artist"] for r in results), f"no song in {results}"
+
+
+def test_ui_search_result_plays():
+    """Search in Music and play the first song found."""
+    ok, msg = asc.ui_play_result_by_query("Bohemian Rhapsody Queen")
+    assert ok, f"search play failed: {msg}"
+    assert _wait_playing(), f"player did not reach 'playing' (msg: {msg})"
+    assert "bohemian rhapsody" in _current_track().lower()
 
 
 def test_native_play_album_clicks_play_button():
@@ -146,9 +155,21 @@ def test_native_play_album_clicks_play_button():
     assert _wait_playing(), f"player did not reach 'playing' (msg: {msg})"
 
 
+def test_native_shuffle_album():
+    """Shuffle an album from its header button."""
+    shuffled = asc.run_applescript('tell application "Music" to get shuffle enabled')[1].strip()
+    try:
+        ok, msg = asc.open_catalog_and_play(_album_url(_probe()["url"]), shuffle=True, timeout=20)
+        assert ok, f"album shuffle reported failure: {msg}"
+        assert _wait_playing(), f"player did not reach 'playing' (msg: {msg})"
+    finally:
+        if shuffled in ("true", "false"):
+            asc.run_applescript(f'tell application "Music" to set shuffle enabled to {shuffled}')
+
+
 def test_native_play_specific_track_double_clicks_row():
-    """Deep-link a specific ?i= track and play exactly it via the name-matched
-    CoreGraphics double-click — not the whole album from track 1."""
+    """Deep-link a specific ?i= track and play exactly it from its row — not the
+    whole album from track 1."""
     probe = _probe()
     ok, msg = asc.open_catalog_and_play(probe["url"], track_name=probe["name"], timeout=20)
     assert ok, f"track play reported failure: {msg}"

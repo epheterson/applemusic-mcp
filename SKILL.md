@@ -440,7 +440,7 @@ then drive the UI with CoreGraphics:
 
 1. `open "music://…/album/<id>"` (album/playlist) or `…?i=<songId>` (one track)
 2. **Album/playlist:** locate the `Play` button, read its position+size, CoreGraphics-click its center.
-3. **Single track:** match the track row by name in the track list, CoreGraphics **double-click** it (so only that track plays, not the whole album).
+3. **Single track:** match the track row by name in the track list, CoreGraphics **double-click** it (so only that track plays, not the whole album). On macOS 27 the list is `table 1`, and the row a `?i=` link points at has a `Play` button that System Events can click.
 
 ## The Hover Trick (per-row controls)
 
@@ -456,10 +456,10 @@ Music.app hides per-track Play / "Add to Library" controls until the mouse hover
 1. Set the search field value: `set value of searchField to "query"`
 2. Press Return: `key code 36`
 3. Wait for results to load (~4 seconds)
-4. Parse the "Top Results" list from `scroll area 2`
-5. Each result is a `UI element` with `description` = name, static texts for type/artist
+4. macOS 15 and 26: parse the "Top Results" list from `scroll area 2`. Each result is a `UI element` with `description` = name, static texts for type/artist
+5. macOS 27: `scroll area 1` of a group in `splitter group 1`. Each result is a button labelled `Name, Type · Artist`, and its `AXIdentifier` holds the Apple Music ID
 
-**Note:** The type separator in results uses Unicode three-per-em space (U+2004) + middle dot (U+00B7): `Song꘎·꘎Radiohead`
+**Note:** The type separator is a middle dot (U+00B7) between Unicode spaces: three-per-em (U+2004) before macOS 27, narrow no-break (U+202F) on 27. Split on the dot and trim.
 
 ## Window Recovery
 

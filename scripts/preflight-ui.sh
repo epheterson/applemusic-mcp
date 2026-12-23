@@ -41,7 +41,10 @@ fi
 # False-green guard: a run where every test SKIPPED (locked screen, no console
 # session, not signed in) must NOT read as validated — that's the trap this gate
 # exists to avoid. Require that the core playback paths actually PASSED.
-for t in test_native_play_album_clicks_play_button \
+for t in test_ui_catalog_search_returns_results \
+         test_ui_search_result_plays \
+         test_native_play_album_clicks_play_button \
+         test_native_shuffle_album \
          test_native_play_specific_track_double_clicks_row \
          test_native_play_library_track \
          test_add_by_id_syncs_in_order_and_plays; do
