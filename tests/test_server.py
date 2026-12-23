@@ -5006,6 +5006,44 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert music.playlist == already_there
         assert self._writes(rig) == []
 
+    @pytest.mark.parametrize(
+        "other, flagged",
+        [
+            (track("Gymnopédie No. 1", "Philippe Entremont", "Piano Hits"), True),
+            (track("Gymnopédie No. 1 (Live)", "Philippe Entremont"), True),
+            (track("Gymnopédie No. 1", "Someone Else"), False),
+            (track("Gymnopédie No. 10", "Philippe Entremont"), False),
+        ],
+        ids=["other-album", "live", "other-artist", "other-song"],
+    )
+    def test_adding_another_version_by_id_says_so(self, other, flagged, rig):
+        self._library_has_editions(rig, "1095574708")
+        music = FakeMusicApp([self.IN_MUSIC_APP], playlist=[other])
+        music.install(rig.monkeypatch, rig.asc)
+
+        result = server.playlist(action="add", playlist="Test", track="1095574708")
+
+        assert "Added 1 track(s)" in result
+        assert ("a similar song was already in the playlist" in result) is flagged
+        new_id = self.IN_MUSIC_APP["id"]
+        assert (f"ID {other['id']}" in result and f"ID {new_id}" in result) is flagged
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_adding_another_version_by_playlist_id_says_so(self, dry_run, one_song_playlist):
+        rig = one_song_playlist
+        song = {"id": "i.b", "attributes": {**self.SONG, "playParams": {"catalogId": "9"}}}
+        old = {"id": "i.a", "attributes": {**self.SONG, "name": "Gymnopédie No. 1 (Live)"}}
+        rig.http.get(f"{server.BASE_URL}/me/library/songs/i.b", json={"data": [song]})
+        tracks = re.compile(r"https://[^/]+/v1/me/library/playlists/p\.test/tracks")
+        rig.http.replace("GET", tracks, json={"data": [old]})
+        self._then_playlist_reads(rig, json={"data": [old, song]})
+
+        result = server.playlist(action="add", playlist="p.test", track="i.b", dry_run=dry_run)
+
+        flag = "a similar song is already" if dry_run else "a similar song was already"
+        assert f"{flag} in the playlist: Gymnopédie No. 1 (Live)" in result
+        assert "(ID i.a)" in result
+
     def test_checking_for_lookalikes_reads_one_page(self, rig):
         """A song that isn't owned is on no page, so reading on would page to the end."""
         rig.http.replace(

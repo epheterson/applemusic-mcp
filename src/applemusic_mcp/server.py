@@ -1531,7 +1531,8 @@ def _matching_tracks(tracks: list[dict], track: str, artist: str = "") -> list[d
 def _playlist_remove_api(
     playlist: str, track: str, artist: str = "", playlist_id: str = "", song_id: str = ""
 ) -> str:
-    """``playlist_id`` and ``song_id`` name the playlist and the song when already found."""
+    """``track`` is a title or a library ID. ``playlist_id`` and ``song_id`` name the playlist
+    and the song when already found."""
     pid = playlist_id or amp_api.resolve_playlist_id(playlist, api_created_only=False)
     if not pid:
         return _resolve_failure_msg(f"playlist {playlist!r} not found in your library")
@@ -1541,7 +1542,8 @@ def _playlist_remove_api(
     if song_id:
         matches = [t for t in tracks if t["relationship_id"] == song_id]
     else:
-        matches = _matching_tracks(tracks, track, artist)
+        matches = [t for t in tracks if t["relationship_id"] == track.strip()]
+        matches = matches or _matching_tracks(tracks, track, artist)
     if not matches:
         # An EMPTY read can mean an expired/throttled session, not a genuinely
         # absent track — disambiguate instead of lying "not found".
@@ -2998,6 +3000,7 @@ class _CatalogSong:
     match: str = "id"  # or how well a name matched, "exact" being the whole title
     shown: str = ""  # what to call it, if not by title and artist
     asked: str = ""  # the ID or name it was asked for by
+    similar: list[dict] = field(default_factory=list)  # other versions already in the playlist
 
     @property
     def by_name(self) -> bool:
@@ -4733,6 +4736,44 @@ def _look_up_song_to_add(song_id: str, auto_add: bool) -> tuple[Optional[_Catalo
     return song, "", ""
 
 
+def _similar_songs(name: str, artist: str, tracks: list[dict]) -> list[dict]:
+    """Other versions of a song in a playlist, such as another album's or a live one.
+    ``tracks`` have the song's own copies left out."""
+    title = _without_version(name)
+    return [
+        t
+        for t in tracks
+        if _same_name(title, _without_version(t["name"])) and _same_name(artist, t["artist"])
+    ]
+
+
+def _similar_msg(song: str, similar: list[dict], added_to: str = "") -> str:
+    """``added_to`` is the playlist to remove from, or empty for a preview."""
+    listed = "; ".join(f"{t['name']} - {t['artist']} (ID {t['id']})" for t in similar)
+    if not added_to:
+        return f"⚠️ For {song}, a similar song is already in the playlist: {listed}."
+    return (
+        f"⚠️ {song} was added, but a similar song was already in the playlist: {listed}. If you "
+        f"don't want both: playlist(action='remove', playlist={added_to!r}, track=<ID>)."
+    )
+
+
+def _flag_similar(
+    songs: list[_CatalogSong], tracks: list[dict], report: _AddReport, playlist_id: str
+) -> None:
+    """Note each song just added, by library or catalog ID, that has another version in
+    ``tracks``, the playlist read afterwards."""
+    for song in songs:
+        ids = {song.library_id, song.catalog_id} - {""}
+        own = [t for t in tracks if {t["id"], t.get("catalog_id")} & ids]
+        if own:
+            others = [t for t in tracks if t["id"] != own[0]["id"]]
+            similar = _similar_songs(own[0]["name"], own[0]["artist"], others)
+            if similar:
+                name = f"{own[0]['name']} - {own[0]['artist']} (ID {own[0]['id']})"
+                report.notes.append(_similar_msg(name, similar, playlist_id))
+
+
 class _WebPlaylist:
     """A playlist reached through Apple's web player API: every add off macOS."""
 
@@ -4742,6 +4783,7 @@ class _WebPlaylist:
     def __init__(self, playlist_id: str, label: str):
         self.id = playlist_id
         self.label = label
+        self.tracks: list[dict] = []
         self.ids: set[str] = set()
         self.songs: set[tuple[str, str]] = set()
 
@@ -4755,11 +4797,20 @@ class _WebPlaylist:
             if msg.startswith("Error: Couldn't read"):
                 msg += " To add without checking for duplicates, pass allow_duplicates=True."
             return msg
+        self.tracks = self._with_ids(current)
         for t in current:
             self.ids.update(str(t[key]) for key in ("catalog_id", "relationship_id") if t.get(key))
             if t.get("name"):
                 self.songs.add(_song_key(t["name"], t.get("artist")))
         return ""
+
+    @staticmethod
+    def _with_ids(tracks: list[dict]) -> list[dict]:
+        return [
+            {**t, "id": t.get("relationship_id"), "artist": t.get("artist") or ""}
+            for t in tracks
+            if t.get("name")
+        ]
 
     def find(self, r: ResolvedInput, album: str, auto_add: bool):
         """The song ``r`` asks for. Returns (song, "", "") or (None, status, reason)."""
@@ -4822,7 +4873,9 @@ class _WebPlaylist:
         if song.by_name:
             self.songs.add(_song_key(song.edition.name, song.edition.artist))
 
-    def write(self, songs: list[_CatalogSong], report: _AddReport, **_) -> None:
+    def write(
+        self, songs: list[_CatalogSong], report: _AddReport, *, allow_duplicates: bool, **_
+    ) -> None:
         # A catalog ID is sent when there is one, unless the song is one the user owns by ID.
         items = [
             s.catalog_id if s.catalog_id and (s.by_name or not s.library_id)
@@ -4838,6 +4891,8 @@ class _WebPlaylist:
         if reread is None:
             report.notes.append("(Couldn't confirm what landed: re-reading the playlist failed.)")
         stored = {str(t.get(k)) for t in reread or [] for k in ("catalog_id", "relationship_id")}
+        if not allow_duplicates:
+            _flag_similar(songs, self._with_ids(reread or []), report, self.id)
         for song, item in zip(songs, items):
             if not reread:  # can be propagation lag; don't cry wolf on that
                 how = "accepted by Apple but not confirmed yet, via the Apple Music web API"
@@ -5009,7 +5064,9 @@ class _ApiPlaylist:
                 return problem
         return problem or f"could not find '{song.label}' in library after adding"
 
-    def write(self, songs: list[_CatalogSong], report: _AddReport, **_) -> None:
+    def write(
+        self, songs: list[_CatalogSong], report: _AddReport, *, allow_duplicates: bool, **_
+    ) -> None:
         wanted = [s.library_id for s in songs]
         response = requests.post(
             f"{BASE_URL}/me/library/playlists/{self.id}/tracks",
@@ -5033,6 +5090,8 @@ class _ApiPlaylist:
             stored = {t["id"] for t in updated} if success else set()
             if not success or stored.issuperset(wanted):
                 break
+        if success and not allow_duplicates:
+            _flag_similar(songs, updated, report, self.id)
         for song in songs:
             if not stored:
                 how = "accepted by Apple but not confirmed yet"
@@ -5137,8 +5196,12 @@ class _MusicAppPlaylist:
                 self.id, song.edition.name, song.edition.artist or None
             )
             return ok and bool(found), "" if ok else str(found)
-        copies, problem = _find_copies(song.edition, self.id)
-        return bool(copies), problem
+        edition = song.edition
+        ok, rows = asc.find_tracks(_without_version(edition.name), edition.artist, self.id)
+        if not ok:
+            return False, str(rows)
+        song.similar = _similar_songs(edition.name, edition.artist, rows)
+        return any(edition.looks_like(_Edition.from_music_app(r)) for r in rows), ""
 
     def _attach_copy(
         self, song: _CatalogSong, report: _AddReport, verify: bool, started: float
@@ -5184,6 +5247,9 @@ class _MusicAppPlaylist:
                     report.add(_FAILED, f"{name}: {self._reverted_msg()} Detail: {detail}")
                     return
         report.add(_ADDED, f"{song.label} (via Music.app)")
+        if song.similar:
+            name = f"{song.label} (ID {copy_id})"
+            report.notes.append(_similar_msg(name, song.similar, self.id))
 
     def _attach_by_name(
         self, wanted: _Edition, report: _AddReport, verify: bool, auto_add: bool
@@ -5299,6 +5365,10 @@ def _add_songs(
             report.add(status or _FAILED, problem)
             continue
         song.asked = r.value
+        if dry_run and not allow_duplicates:
+            similar = _similar_songs(song.edition.name, song.edition.artist, playlist.tracks)
+            if similar:
+                report.notes.append(_similar_msg(song.label, similar))
         playlist.remember(song)
         ready.append(song)
 
@@ -5606,6 +5676,8 @@ def _playlist_add_preview(
     if problems:
         lines.append(f"\nWould fail ({len(problems)}):")
         lines.extend(f"  x {p}" for p in problems)
+    if report.notes:
+        lines.append("\n" + "\n".join(report.notes))
     if deferred:
         lines.append(
             f"\nNot previewed ({len(deferred)}): capped at {_MATCH_DEFAULT_CAP} because this "
@@ -6472,7 +6544,8 @@ def playlist(
     elif action == "sort":
         return _playlist_sort(playlist or name, sort_by, new_name, in_place, dry_run)
     elif action == "remove":
-        rail = _write_rail("remove")
+        # Music.app doesn't know a playlist by its p. ID.
+        rail = "web" if _is_api_playlist_id(playlist.strip()) else _write_rail("remove")
         if rail == "web":
             return _label_write(_playlist_remove_api(playlist, track, artist), rail)
         if err := _macos_only("remove"):

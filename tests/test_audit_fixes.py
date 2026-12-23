@@ -546,6 +546,38 @@ def test_offmac_swap_keeps_a_song_swapped_for_itself(monkeypatch):
     assert [r["relationship_id"] for r in store.rows] == ["i.old"]
 
 
+OTHER_VERSION = "a similar song was already in the playlist: Hurt (Live) - Johnny Cash (ID i.old)"
+
+
+@pytest.mark.parametrize("allow_duplicates", [False, True])
+def test_offmac_add_flags_another_version_and_its_id_removes_it(allow_duplicates, monkeypatch):
+    rows = [("i.x", "1", "Hurt", "Leona Lewis"), ("i.old", "2", "Hurt (Live)", "Johnny Cash")]
+    store = _WebPlaylistStore(monkeypatch, *rows)
+    monkeypatch.setattr(server, "_write_rail", lambda a: "web")
+    add = {"action": "add", "playlist": "Mix", "track": "1440650428", "auto_add": True}
+
+    out = server.playlist(**add, allow_duplicates=allow_duplicates)
+
+    assert "Added 1 track(s)" in out
+    assert (OTHER_VERSION in out) is not allow_duplicates  # asked for, so no surprise
+    assert "Leona Lewis" not in out
+    if not allow_duplicates:
+        assert "Hurt - Johnny Cash (ID i.1440650428)" in out
+        assert "action='remove', playlist='p.1'" in out
+    server.playlist(action="remove", playlist="p.1", track="i.1440650428")
+    assert [r["relationship_id"] for r in store.rows] == ["i.x", "i.old"]
+
+
+def test_a_flagged_add_still_counts_as_landed(monkeypatch):
+    """Swapping one version for another must not be blocked by the flag."""
+    store = _WebPlaylistStore(monkeypatch, ("i.old", "2", "Hurt (Live)", "Johnny Cash"))
+    out = server.playlist(
+        action="add", playlist="Mix", track="1440650428", replace="Hurt (Live)", auto_add=True
+    )
+    assert "Swapped" in out
+    assert [r["relationship_id"] for r in store.rows] == ["i.1440650428"]
+
+
 def test_confirm_swap_track_requires_exact_name(monkeypatch):
     """The strict confirm must NOT accept a substring collision — adding 'One' while
     'One More Time' is present must return False (the data-loss fix)."""
