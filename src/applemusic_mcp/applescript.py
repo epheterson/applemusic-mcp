@@ -2115,7 +2115,11 @@ def track_exists_in_playlist(
 
 
 def add_track_to_playlist(
-    playlist_name: str, track_name: str, artist: Optional[str] = None, album: Optional[str] = None
+    playlist_name: str,
+    track_name: str,
+    artist: Optional[str] = None,
+    album: Optional[str] = None,
+    exact: bool = False,
 ) -> tuple[bool, str]:
     """Add a track from library to a playlist.
 
@@ -2124,6 +2128,7 @@ def add_track_to_playlist(
         track_name: Name of the track to add (partial match supported)
         artist: Optional artist name to disambiguate (prefers exact match, falls back to contains)
         album: Optional album name to disambiguate (partial match supported)
+        exact: Match the whole title and album, so "Story" can't pick "Story (Reprise)"
 
     Returns:
         Tuple of (success, message or error)
@@ -2133,14 +2138,15 @@ def add_track_to_playlist(
 
     # Primary query uses `artist is` (exact); fallback (when artist is given)
     # relaxes to `artist contains` so partial matches still resolve.
-    name_clause = _name_contains_clause(track_name)
+    name_clause = f'name is "{safe_track}"' if exact else _name_contains_clause(track_name)
+    album_op = "is" if exact else "contains"
     conditions = [name_clause]
     if artist:
         safe_artist = _escape_for_applescript(artist)
         conditions.append(f'artist is "{safe_artist}"')
     if album:
         safe_album = _escape_for_applescript(album)
-        conditions.append(f'album contains "{safe_album}"')
+        conditions.append(f'album {album_op} "{safe_album}"')
 
     track_query = f'first track of library playlist 1 whose {" and ".join(conditions)}'
 
@@ -2148,7 +2154,7 @@ def add_track_to_playlist(
     if artist:
         fallback_conditions = [name_clause, f'artist contains "{safe_artist}"']
         if album:
-            fallback_conditions.append(f'album contains "{safe_album}"')
+            fallback_conditions.append(f'album {album_op} "{safe_album}"')
         fallback_query = (
             f'first track of library playlist 1 whose {" and ".join(fallback_conditions)}'
         )
@@ -2487,8 +2493,8 @@ def play_playlist(playlist_name: str, shuffle: bool = False) -> tuple[bool, str]
     return success, output
 
 
-def find_library_track(name: str, artist: str = "") -> tuple[bool, str]:
-    """Direct lookup of a library track by name (+ optional artist), via the
+def find_library_track(name: str, artist: str = "", album: str = "") -> tuple[bool, str]:
+    """Direct lookup of a library track by name (+ optional artist, album), via the
     Music object model.
 
     Unlike :func:`search_library` (which runs Music's native ``search`` command
@@ -2496,12 +2502,18 @@ def find_library_track(name: str, artist: str = "") -> tuple[bool, str]:
     query, so it finds a track the instant it lands in the library — without
     waiting for the index to update after a UI add. Used to verify add-to-library
     succeeded. Apostrophe/quote-robust via :func:`_name_contains_clause`.
+    With ``album`` it looks for that one edition: whole title and album.
 
     Returns (True, "name|||artist") on a match, else (False, "").
     """
     if not name.strip():
         return False, ""
     cond = _name_contains_clause(name)
+    if album:
+        cond = (
+            f'name is "{_escape_for_applescript(name)}" '
+            f'and album is "{_escape_for_applescript(album)}"'
+        )
     if artist:
         cond = f'{cond} and artist contains "{_escape_for_applescript(artist)}"'
     ok, out = run_applescript(
@@ -2536,12 +2548,26 @@ def play_track(track_name: str, artist: Optional[str] = None) -> tuple[bool, str
     tell application "Music"
 {track_resolve}
         play targetTrack
-        return "Now playing: " & name of targetTrack & " by " & artist of targetTrack
+        set wanted to (name of targetTrack) & " by " & (artist of targetTrack)
+        repeat 15 times
+            try
+                if persistent ID of current track is persistent ID of targetTrack then
+                    return "Now playing: " & wanted
+                end if
+            end try
+            delay 0.2
+        end repeat
+        return "PENDING:" & wanted
     end tell
     """
     success, output = run_applescript(script)
     if output.startswith("ERROR:"):
         return False, output[6:]
+    if output.startswith("PENDING:"):
+        return True, (
+            f"Asked Music to play {output[8:]}, but it hasn't switched to it yet. "
+            "Check with playback(action='now_playing')."
+        )
     return success, output
 
 
@@ -2900,7 +2926,8 @@ tell application "System Events"
                     set kk to contents of k
                     try
                         if (role of kk as text) is "AXButton" and ¬
-                           (name of kk as text) is "{button_name}" then
+                           ((name of kk as text) is "{button_name}" or ¬
+                            (description of kk as text) is "{button_name}") then
                             set b to kk
                             exit repeat
                         end if
@@ -3342,6 +3369,68 @@ end tell"""
     return False, f"Double-clicked '{track_name}' but playback did not start"
 
 
+def _play_table_row(track_name: str) -> tuple[bool, str]:
+    """Play a song from the open album or playlist page on macOS 27, where the
+    track list is a table.
+
+    The row a ?i= link points at shows its own Play button, which works even when
+    the row is off screen. Other rows are double-clicked, but only if visible: the
+    player bar floats over the bottom of the page and would take the click.
+    """
+    if not track_name.strip():
+        return False, "No track name to match"
+    ok, res = run_applescript(
+        f"""
+tell application "System Events"
+    tell process "Music"
+        set sa to {_SCROLL_AREA}
+        if not (exists table 1 of sa) then return "NOT_FOUND"
+        set found to missing value
+        repeat with r in (rows of table 1 of sa)
+            set labels to {{}}
+            repeat with c in (UI elements of r)
+                try
+                    set labels to labels & (value of static texts of c)
+                end try
+            end repeat
+            if labels contains "{_escape_for_applescript(track_name)}" then
+                repeat with c in (UI elements of r)
+                    repeat with b in (buttons of c)
+                        if (description of b as text) is "Play" then
+                            click b
+                            return "PRESSED"
+                        end if
+                    end repeat
+                end repeat
+                if found is missing value then set found to contents of r
+            end if
+        end repeat
+        if found is missing value then return "NOT_FOUND"
+        set {{x, y}} to position of found
+        set {{w, h}} to size of found
+        set {{ax, ay}} to position of sa
+        set {{aw, ah}} to size of sa
+        set cy to y + h / 2
+        if cy < ay or cy > ay + ah then return "HIDDEN"
+        return ((x + w / 2) as text) & "," & (cy as text)
+    end tell
+end tell"""
+    )
+    res = (res or "").strip()
+    if not ok or res in ("", "NOT_FOUND", "HIDDEN"):
+        return False, f"No playable row for: {track_name}"
+    if res != "PRESSED":
+        try:
+            cx, cy = (float(v) for v in res.split(","))
+        except ValueError:
+            return False, f"Invalid track row position: {res}"
+        if not _jxa_mouse_double_click(cx, cy):
+            return False, "CoreGraphics double-click failed"
+    if _verify_track_playing(track_name, timeout=4.0)[0] and _check_playing():
+        return True, f"Playing: {track_name}"
+    return False, f"Clicked '{track_name}' but playback did not start"
+
+
 def _play_specific_track(track_name: str = "") -> tuple[bool, str]:
     """Play the track highlighted by a ?i= URL parameter.
 
@@ -3357,9 +3446,10 @@ def _play_specific_track(track_name: str = "") -> tuple[bool, str]:
     """
     # Primary: name-match + double-click (no dependence on the hover-checkbox UI)
     if track_name:
-        ok, msg = _play_by_track_name(track_name)
-        if ok:
-            return True, msg
+        for play in (_play_table_row, _play_by_track_name):
+            ok, msg = play(track_name)
+            if ok:
+                return True, msg
 
     # Fallback: highlighted-row hover + checkbox click
     # Ensure Music is frontmost before any CoreGraphics interaction
@@ -4184,9 +4274,56 @@ end tell"""
     return False, _classify_as_error(err)
 
 
+# macOS 27: results are cards in the first shelf of the page. A card is one element
+# labelled "Name, Type · Artist" whose identifier holds the Apple Music ID. Cards are
+# matched by identifier because the shelf titles are translated.
+_SEARCH_CARD_ID = "Music.shelfItem.TopSearchLockup[id="
+
+
+def _search_cards_script(body: str, card_id: str = "") -> str:
+    """AppleScript lines that run ``body`` for each card ``e`` with identifier ``eid``
+    (only the card with ``card_id`` if given), and set ``onNewPage`` when the
+    macOS 27 page is showing."""
+    return f"""
+        set onNewPage to false
+        repeat with g in (groups of splitter group 1 of window "Music")
+            try
+                set page to scroll area 1 of g
+                if (value of attribute "AXIdentifier" of page) starts with "Music.page" then
+                    set onNewPage to true
+                    repeat with holder in (UI elements of group 1 of group 1 of page)
+                        repeat with e in (UI elements of holder)
+                            set eid to ""
+                            try
+                                set eid to value of attribute "AXIdentifier" of e
+                            end try
+                            if eid starts with "{_SEARCH_CARD_ID}{card_id}" then
+{body}
+                            end if
+                        end repeat
+                    end repeat
+                end if
+            end try
+        end repeat"""
+
+
+_READ_SEARCH_CARD = """
+                                set lbl to ""
+                                try
+                                    set lbl to (description of e) as text
+                                end try
+                                if lbl does not contain ", " then set lbl to (value of attribute "AXTitle" of e) as text
+                                set idx to idx + 1
+                                set r to r & idx & "|||" & lbl & "||||||" & eid & linefeed"""
+
 _PARSE_TOP_RESULTS_QUERY = f"""
 tell application "System Events"
     tell process "Music"
+        set r to ""
+        set idx to 0
+{_search_cards_script(_READ_SEARCH_CARD)}
+        if r is not "" then return r
+        if onNewPage then return "NO_RESULTS"
         set sa to {_SCROLL_AREA}
         set resultList to list 1 of sa
         try
@@ -4261,6 +4398,19 @@ def _wait_for_top_results(timeout: float = 5.0) -> tuple[bool, str]:
 _TYPE_LINE_SEPS = (" · ", " · ")
 
 
+def _parse_search_card(index: int, label: str, identifier: str) -> dict:
+    """Split a macOS 27 card label, "Name, Type · Artist" (or "Name, Artist")."""
+    song = re.match(r"(.*), ([^,·]+)\s·\s(.*)", label)
+    name, kind, artist = song.groups() if song else (*label.rpartition(", ")[::2], "")
+    return {
+        "name": name or kind,
+        "type": kind if name else "",
+        "artist": artist.strip(),
+        "index": index,
+        "id": identifier.removeprefix(_SEARCH_CARD_ID).split(",")[0],
+    }
+
+
 def _parse_top_results(raw: str) -> list[dict]:
     """Parse the '|||'-delimited output from _wait_for_top_results into dicts."""
     results = []
@@ -4270,6 +4420,9 @@ def _parse_top_results(raw: str) -> list[dict]:
             continue
         parts = line.split("|||")
         if len(parts) < 3:
+            continue
+        if len(parts) > 3:
+            results.append(_parse_search_card(int(parts[0]), parts[1], parts[3]))
             continue
         name = parts[1].strip()
         type_line = parts[2].strip()
@@ -4830,6 +4983,29 @@ def ui_play_result(result_name: str) -> tuple[bool, str]:
     return False, f"Clicked play on '{result_name}' but playback didn't start"
 
 
+def _play_search_card(card: dict) -> tuple[bool, str]:
+    """Play a macOS 27 search card. Pressing one may play the song or open its
+    album, so if nothing starts, play the song from the page that opened."""
+    name = card["name"]
+    press = """
+                                click e
+                                return "PRESSED\""""
+    ok, res = run_applescript(
+        f"""
+tell application "System Events"
+    tell process "Music"
+{_search_cards_script(press, card["id"] + ",")}
+        return "NOT_FOUND"
+    end tell
+end tell"""
+    )
+    if not ok or res.strip() != "PRESSED":
+        return False, f"Could not find '{name}' in search results"
+    if _verify_track_playing(name, timeout=4.0)[0] and _check_playing():
+        return True, f"Playing: {name}"
+    return _play_table_row(name)
+
+
 def ui_play_result_by_query(query: str) -> tuple[bool, str]:
     """Search catalog via UI and play the first song result.
 
@@ -4856,8 +5032,11 @@ def ui_play_result_by_query(query: str) -> tuple[bool, str]:
             break
     if target is None:
         target = results[0]
+        if target.get("id"):
+            ui_clear_search()
+            return False, f"No song found for '{query}'"
 
-    ok, msg = ui_play_result(target["name"])
+    ok, msg = _play_search_card(target) if target.get("id") else ui_play_result(target["name"])
     ui_clear_search()
     return ok, msg
 

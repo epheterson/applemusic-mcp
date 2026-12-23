@@ -128,7 +128,7 @@ Seven action-based tools keep the MCP context small. Each takes an `action` and 
 | `discover` | recommendations, heavy_rotation, charts, top_songs, similar_artists, personal_station, song_station |
 | `playback` | play (track / album / playlist / URL), control, now_playing, settings, reveal, airplay |
 | `queue` | list, set, play_next, play_last, remove, jump, clear, autoplay (Up Next — Safari on macOS, Chrome elsewhere; `engine=` to pick) |
-| `config` | status, signin, logout, reset, set-pref, audit-log, clear-audit-log, list-storefronts |
+| `config` | status, signin, logout, reset, info, set-pref, list-storefronts, audit-log, clear-audit-log, clear-tracks, clear-exports |
 
 Batching, importing playlists, dry runs, export formats and storefronts: [usage patterns](https://github.com/epheterson/applemusic-mcp/blob/main/docs/usage.md).
 

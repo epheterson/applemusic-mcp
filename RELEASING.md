@@ -63,11 +63,8 @@ This gate is cross-platform — it no longer needs macOS or the local Music.app.
 Music.app UI-automation paths (catalog deep-link playback via CoreGraphics, UI
 catalog search, transport controls) — those are version-fragile and have no CI
 coverage. Any release that changes `applescript.py` UI logic or the native
-playback flow must **also** pass `make preflight-ui` on **both** support
-machines:
-
-- the **iMac** (macOS 15 / Music 1.5)
-- the **mini** (macOS 26 / Music 26)
+playback flow must **also** pass `make preflight-ui` on one Mac for each
+macOS version in use (one run is enough when they all run the same version).
 
 Run it from an **unlocked, active console session** (Screen Sharing's GUI login,
 **not** SSH — synthetic mouse clicks need a real WindowServer session), signed
@@ -75,7 +72,7 @@ into Apple Music, with Accessibility granted. It plays **muted** and pauses afte
 each test. Like the API gate, it refuses to read as green if the core playback
 tests **skipped** (a locked screen skips everything — that is not validation).
 
-## Only when `make preflight` is green (plus `make preflight-ui` on both Macs for UI changes):
+## Only when `make preflight` is green (plus `make preflight-ui` for UI changes):
 
 1. Bump the version in **every** surface `scripts/check_versions.py` lists
    (pyproject, `__init__.py`, `uv.lock` via `uv lock`, `server.json` twice,

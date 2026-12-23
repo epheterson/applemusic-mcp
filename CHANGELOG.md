@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.24.2] - 2026-12-22
+
+Adding songs by ID no longer touches your library unless you allow it. Thanks to [@brzzdev](https://github.com/brzzdev) for finding these and for [#99](https://github.com/epheterson/applemusic-mcp/pull/99), [#100](https://github.com/epheterson/applemusic-mcp/pull/100), [#101](https://github.com/epheterson/applemusic-mcp/pull/101) and [#107](https://github.com/epheterson/applemusic-mcp/pull/107).
+
+### Changed
+
+- **Adding by ID or album follows `auto_add`** ([#94](https://github.com/epheterson/applemusic-mcp/issues/94)). It's off by default, so songs you don't own are now skipped. Import scripts need `auto_add=True`.
+
+### Fixed
+
+- **Library adds are reported** in the output and audit log when adding by ID or name, even if the playlist add then fails ([#97](https://github.com/epheterson/applemusic-mcp/issues/97)).
+- **A rate limit stops the batch** instead of retrying Apple for every song left.
+- **A sign-in token pasted with a space or line break** now works, and no longer appears in full in error messages ([#107](https://github.com/epheterson/applemusic-mcp/pull/107)).
+- **Swapping a song** keeps the old one unless the new one is confirmed.
+- **Adding by playlist ID on macOS** stops when it can't check for duplicates, instead of adding anyway ([#96](https://github.com/epheterson/applemusic-mcp/issues/96)).
+- **Older songs work by ID.** IDs with 7 or 8 digits were searched for as titles.
+- **Adding by ID on macOS waits for Apple's sync** (about 30 seconds at most), keeps your order, and uses the version you picked ([#95](https://github.com/epheterson/applemusic-mcp/issues/95), in part). If your copy has an edited title or album, it says which one it used.
+- **Adding to a Music app playlist** skips a song when its duplicate check fails, instead of adding it anyway.
+- **A same-named song by another artist** is no longer called an exact match, and adding to your library by name won't take it.
+- **Playing a song** says so only once Music has switched to it, and a failed queue call explains how to use the Music app instead.
+- **Music on macOS 27:** searching in the app, playing one song from an album page, and shuffling an album work with its new layout.
+- **The default test run** no longer deletes test-named playlists from your Music library; live runs (`TEST_API`, `TEST_UI`) still clean them up ([#98](https://github.com/epheterson/applemusic-mcp/issues/98)).
+
 ## [0.24.1] - 2026-12-10
 
 You can favorite an artist, the red star in Music's All Artists. Thanks to [@patrickduganbrain](https://github.com/patrickduganbrain) for [#92](https://github.com/epheterson/applemusic-mcp/issues/92).

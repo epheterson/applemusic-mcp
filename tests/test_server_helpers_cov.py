@@ -943,7 +943,7 @@ class TestDetectIdType:
         assert server._detect_id_type("short") == "unknown"
 
     def test_digits_too_short(self):
-        assert server._detect_id_type("12345678") == "unknown"  # 8 digits < 9 MIN
+        assert server._detect_id_type("123456") == "unknown"
 
     def test_pure_digits_12_is_catalog_not_persistent(self):
         # 12 pure digits: catalog wins (isdigit() and len >= 9) before persistent check
@@ -973,7 +973,7 @@ class TestDetectInputType:
         assert server._detect_input_type("1234567890") == server.InputType.CATALOG_ID
 
     def test_catalog_id_short(self):
-        assert server._detect_input_type("12345678") == server.InputType.NAME  # < 9 digits
+        assert server._detect_input_type("123456") == server.InputType.NAME
 
     def test_persistent_id(self):
         assert server._detect_input_type("ABC123DEF456") == server.InputType.PERSISTENT_ID
@@ -1842,7 +1842,7 @@ class TestAutoSearchAndAddToPlaylist:
         )
         monkeypatch.setattr(server.asc, "update_cloud_library", lambda: (True, "ok"))
         # the catalog track is "synced locally" so the poll breaks and we attach
-        monkeypatch.setattr(server.asc, "find_library_track", lambda n, a: (True, f"{n}|||{a}"))
+        monkeypatch.setattr(server.asc, "find_library_track", lambda n, a, alb="": (True, f"{n}|||{a}"))
         # the web rail must NOT be called for a user-made playlist
         monkeypatch.setattr(
             server.amp_api,

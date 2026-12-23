@@ -353,6 +353,11 @@ class TestAddToPlaylist:
             status=204,
         )
         _empty_amp_playlist_reads()  # the api engine reads the playlist before adding
+        responses.add(
+            responses.GET,
+            "https://api.music.apple.com/v1/me/library/playlists/p.test123/tracks",
+            json={"data": []},
+        )
 
         result = server.playlist(
             action="add", playlist="p.test123", track="i.song1, i.song2, i.song3"
@@ -4954,6 +4959,109 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert len(self._writes(rig)) == 1
         assert f"Stopped at {stopped_at}" in result
         assert "rate-limiting" in result
+
+    def _apple_says_owned(self, rig, *library_ids):
+        """The catalog lookup answers with the song's copies in the library."""
+        copies = {"library": {"data": [{"id": i} for i in library_ids]}}
+        song = {"id": "1095574708", "attributes": self.SONG, "relationships": copies}
+        rig.http.replace(
+            "GET", f"{server.BASE_URL}/catalog/us/songs/1095574708", json={"data": [song]}
+        )
+
+    def test_an_owned_song_the_library_search_misses_is_still_owned(self, rig):
+        """Searching by title missed a third of owned songs on a real library."""
+        self._apple_says_owned(rig, "i.mine")
+        search = rig.http.get(f"{server.BASE_URL}/me/library/search", json={"results": {}})
+
+        result = server.playlist(
+            action="add", playlist="p.test", track="1095574708", auto_add=False, verify=False
+        )
+
+        assert "Added 1 track(s)" in result
+        attached = [json.loads(c.request.body) for c in rig.http.calls if c.request.body]
+        assert attached == [{"data": [{"id": "i.mine", "type": "library-songs"}]}]
+        assert search.call_count == 0
+
+    def test_an_unowned_song_takes_one_lookup(self, rig):
+        self._apple_says_owned(rig)
+        search = rig.http.get(f"{server.BASE_URL}/me/library/search", json={"results": {}})
+
+        result = server.playlist(
+            action="add", playlist="Test", track="1095574708", auto_add=False
+        )
+
+        assert "not in your library" in result
+        assert search.call_count == 0
+        assert self._writes(rig) == []
+
+    @pytest.mark.parametrize(
+        "status, hint", [(429, "rate-limiting"), (500, "allow_duplicates=True")]
+    )
+    def test_unreadable_playlist_stops_a_playlist_id_add_before_any_write(self, status, hint, rig):
+        """#96: a failed duplicate check used to add the song anyway."""
+        self._apple_says_owned(rig)
+        tracks = re.compile(r"https://[^/]+/v1/me/library/playlists/p\.test/tracks")
+        rig.http.replace("GET", tracks, status=status)
+
+        result = server.playlist(action="add", playlist="p.test", track="1095574708", auto_add=True)
+
+        assert self._writes(rig) == []
+        assert "nothing was added" in result and hint in result
+
+    @pytest.fixture
+    def one_song_playlist(self, rig):
+        """p.test holds i.a."""
+        tracks = re.compile(r"https://[^/]+/v1/me/library/playlists/p\.test/tracks")
+        rig.http.replace("GET", tracks, json={"data": [{"id": "i.a", "attributes": {"name": "A"}}]})
+        return rig
+
+    @pytest.mark.parametrize(
+        "failure", [{"status": 500}, {"body": requests.exceptions.ReadTimeout()}]
+    )
+    def test_song_that_cannot_be_checked_for_duplicates_is_left_out(
+        self, failure, one_song_playlist
+    ):
+        """#96: one song's failed lookup used to add that song unchecked."""
+        rig = one_song_playlist
+        rig.http.get(f"{server.BASE_URL}/me/library/songs/i.b", **failure)
+        rig.http.get(
+            f"{server.BASE_URL}/me/library/songs/i.c", json={"data": [{"attributes": self.SONG}]}
+        )
+
+        result = server.playlist(action="add", playlist="p.test", track="i.b,i.c")
+
+        attached = [json.loads(c.request.body) for c in rig.http.calls if c.request.body]
+        assert attached == [{"data": [{"id": "i.c", "type": "library-songs"}]}]
+        assert "Not added: i.b" in result
+
+    def test_rate_limit_stops_the_duplicate_checks(self, one_song_playlist):
+        rig = one_song_playlist
+        lookup = rig.http.get(re.compile(r".*/me/library/songs/i\.[bc]"), status=429)
+
+        result = server.playlist(action="add", playlist="p.test", track="i.b,i.c")
+
+        assert lookup.call_count == 1
+        assert self._writes(rig) == []
+        assert "Stopped at i.b" in result and "allow_duplicates" not in result
+
+    def test_swap_keeps_the_old_song_when_the_new_one_cannot_be_checked(self, one_song_playlist):
+        """A catalog ID skips the swap's own re-check, so the add must report the miss."""
+        rig = one_song_playlist
+        self._apple_says_owned(rig, "i.b")
+        rig.http.get(f"{server.BASE_URL}/me/library/songs/i.b", json={"data": []})
+        removed = []
+        rig.monkeypatch.setattr(server, "_playlist_remove", lambda *a, **k: removed.append(a) or "")
+        rig.monkeypatch.setattr(
+            server, "_playlist_remove_api", lambda *a, **k: removed.append(a) or ""
+        )
+
+        result = server.playlist(action="add", playlist="p.test", track="1095574708", replace="A")
+
+        assert "Not added: Gymnopédie No. 1" in result
+        assert removed == [] and self._writes(rig) == []
+
+    def test_add_to_a_playlist_called_not_added_counts_as_landed(self):
+        assert server._add_landed("Added 1 track(s) to 'Not Added: Favorites':\n  + A")
 
 
 class TestPlaylistCopyNoTokenLeakOnAsFailure:
