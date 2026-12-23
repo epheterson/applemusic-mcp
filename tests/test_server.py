@@ -5471,7 +5471,8 @@ class TestCatalogIdAddRespectsAutoAdd:
         rig.http.replace("GET", playlists, json={"data": [test_playlist]})
         old = {"id": "i.old", "attributes": {"name": "Old"}}
         tracks = re.compile(r"https://[^/]+/v1/me/library/playlists/p\.test/tracks")
-        rig.http.replace("GET", tracks, json={"data": [old]})
+        rig.http.replace("GET", tracks, json={"data": [old]})  # to find the old song
+        rig.http.get(tracks, json={"data": [old]})  # to check for duplicates
         rig.http.get(tracks, json={"data": [old, new]})
         removal = rig.http.delete(tracks, status=204)
 
@@ -5683,15 +5684,14 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert "Stopped at i.b" in result and "allow_duplicates" not in result
 
     def test_song_that_cannot_be_checked_does_not_count_as_landed(self, one_song_playlist):
-        """A catalog ID skips the swap's own re-check, so the add must report the miss."""
+        """An ID skips the swap's own re-check, so the add must report the miss."""
         rig = one_song_playlist
-        self._apple_says_owned(rig, "i.b")
         rig.http.get(f"{server.BASE_URL}/me/library/songs/i.b", json={"data": []})
 
-        result = server.playlist(action="add", playlist="p.test", track="1095574708")
+        report = server._playlist_add_report("p.test", "i.b")
 
-        assert "Not added: Gymnopédie No. 1" in result
-        assert not server._add_landed(result) and self._writes(rig) == []
+        assert "Not added: i.b" in server._render_add(report)
+        assert not report.landed and self._writes(rig) == []
 
     def _then_playlist_reads(self, rig, **response):
         """What Apple answers when p.test is read again after the add."""
@@ -5734,7 +5734,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         result = server.playlist(action="add", playlist="p.test", track="i.b")
 
         assert "Added 1 track(s)" in result and "NOT added" not in result
-        assert "i.b" in server.config(action="audit-log")
+        assert "Gymnopédie No. 1" in server.config(action="audit-log")
 
     @pytest.mark.parametrize(
         "reread",
@@ -5751,6 +5751,8 @@ class TestCatalogIdAddRespectsAutoAdd:
         rig.http.get(
             f"{server.BASE_URL}/me/library/songs/i.b", json={"data": [{"attributes": self.SONG}]}
         )
+        # Read once to find the old song and once to check for duplicates, then after the add.
+        self._then_playlist_reads(rig, json={"data": [{"id": "i.a", "attributes": {"name": "A"}}]})
         self._then_playlist_reads(rig, **reread)
         removed = []
         rig.monkeypatch.setattr(
@@ -5763,9 +5765,6 @@ class TestCatalogIdAddRespectsAutoAdd:
 
         assert len(self._writes(rig)) == 1
         assert removed == [] and "Swap aborted" in result
-
-    def test_add_to_a_playlist_called_not_added_counts_as_landed(self):
-        assert server._add_landed("Added 1 track(s) to 'Not Added: Favorites':\n  + A")
 
 
 class TestPlaylistCopyNoTokenLeakOnAsFailure:

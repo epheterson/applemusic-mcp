@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Adding songs to a playlist is now one piece of code instead of four, so every way of adding follows the same rules and `dry_run` can't disagree with the real add. Thanks to [@brzzdev](https://github.com/brzzdev), whose reports, fixes and tests this is built from.
+
+### Fixed
+
+- **The song you asked for:** an ID adds that exact version ([#95](https://github.com/epheterson/applemusic-mcp/issues/95)), `album` picks the version ([#113](https://github.com/epheterson/applemusic-mcp/issues/113)), and `auto_add` won't take another artist's song ([#119](https://github.com/epheterson/applemusic-mcp/issues/119)).
+- **Duplicates** are compared by artist too, and a song listed twice is added once ([#105](https://github.com/epheterson/applemusic-mcp/issues/105), [#115](https://github.com/epheterson/applemusic-mcp/issues/115)).
+- **Songs Apple drops** are reported instead of counted as added ([#103](https://github.com/epheterson/applemusic-mcp/issues/103), [#118](https://github.com/epheterson/applemusic-mcp/issues/118)).
+- **A failed search** says so instead of "not found" ([#114](https://github.com/epheterson/applemusic-mcp/issues/114)).
+- **Names listed beside an ID** are added too ([#108](https://github.com/epheterson/applemusic-mcp/issues/108)).
+- **`dry_run`** previews library IDs ([#120](https://github.com/epheterson/applemusic-mcp/issues/120)).
+- **Swapping a song** finds the old one before adding, so it can't remove the song it just added, and changes nothing if the old one isn't there or is unclear.
+
+### Changed
+
+- **Clean and explicit versions** that look the same in the Music app can't be told apart by ID there, so that add is refused; use the name instead.
+
 ## [0.24.2] - 2026-12-22
 
 Adding songs by ID no longer touches your library unless you allow it. Thanks to [@brzzdev](https://github.com/brzzdev) for finding these and for [#99](https://github.com/epheterson/applemusic-mcp/pull/99), [#100](https://github.com/epheterson/applemusic-mcp/pull/100), [#101](https://github.com/epheterson/applemusic-mcp/pull/101) and [#107](https://github.com/epheterson/applemusic-mcp/pull/107).

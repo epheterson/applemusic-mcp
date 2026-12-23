@@ -19,6 +19,8 @@ from urllib3.exceptions import MaxRetryError
 
 from applemusic_mcp import server
 
+from .adding import add_over_the_web
+
 # ---------------------------------------------------------------------------
 # Token helper
 # ---------------------------------------------------------------------------
@@ -3041,7 +3043,7 @@ class TestCatalogResolveIsrc:
         monkeypatch.setattr(
             server.amp_api, "add_tracks", lambda pid, items: (added.extend(items), (True, "ok"))[1]
         )
-        result = server._playlist_add_api("p.abc123", catalog_id, "", auto_add=True)
+        result = add_over_the_web("p.abc123", catalog_id, "", auto_add=True)
         assert "Added" in result
         assert added == [catalog_id]
 
@@ -3331,7 +3333,7 @@ class TestThrottleHonesty:
             lambda q, n: [{"id": "1", "name": "Some Song", "artist": "A"}],
         )
         server.amp_api.note_status(429, server.amp_api.WEB)
-        result = server._playlist_add_api("p.abc123", "Some Song", "", auto_add=True)
+        result = add_over_the_web("p.abc123", "Some Song", "", auto_add=True)
         assert "Can't tell whether your session expired" in result
         assert "created in Music.app" not in result
 
@@ -3346,7 +3348,7 @@ class TestThrottleHonesty:
             lambda q, n: [{"id": "1", "name": "Some Song", "artist": "A"}],
         )
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "ok")
-        result = server._playlist_add_api("p.abc123", "Some Song", "", auto_add=True)
+        result = add_over_the_web("p.abc123", "Some Song", "", auto_add=True)
         assert "created in Music.app" in result
 
     def test_titles_sent_to_resolve_isrc_point_at_match(self):

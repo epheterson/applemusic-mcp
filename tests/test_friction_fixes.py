@@ -93,9 +93,10 @@ class TestAddByIdWaitsForSync:
         server.asc.find_tracks.side_effect = lambda name, artist, playlist=None: (
             (False, "Music timed out") if playlist else (True, [])
         )
-        result = self._add(track)
+        report = server._playlist_add_report("Test", track, auto_add=True)
+        result = server._render_add(report)
         assert "check it for duplicates" in result and "Music timed out" in result
-        assert not server._add_landed(result)
+        assert not report.landed
         assert rig.attached == []
         assert not [c for c in rig.http.calls if c.request.method == "POST"]
 
@@ -122,10 +123,10 @@ class TestAddByIdWaitsForSync:
             },
         )
         rig.local["Other"] = [("B Sides", 0.0), ("Retitled", 0.0)]
-        result = self._add("2220000001")
+        report = server._playlist_add_report("Test", "2220000001", auto_add=True)
         assert rig.attached == [("Other", "Retitled")]
-        assert "Added 1 track(s)" in result
-        assert server._add_landed(result)  # a swap must read this as added
+        assert "Added 1 track(s)" in server._render_add(report)
+        assert report.landed  # a swap must read this as added
 
     def test_same_id_twice_is_added_once(self, rig):
         self._add("2220000001,2220000001")

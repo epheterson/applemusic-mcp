@@ -13,7 +13,7 @@ import re
 import sys
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from importlib.util import find_spec
 from pathlib import Path
@@ -1523,18 +1523,25 @@ def _safe_single_match(matches: list[dict], term: str) -> tuple[dict, int]:
     return chosen, len(matches) - 1
 
 
-def _playlist_remove_api(playlist: str, track: str, artist: str = "") -> str:
-    pid = amp_api.resolve_playlist_id(playlist, api_created_only=False)
+def _matching_tracks(tracks: list[dict], track: str, artist: str = "") -> list[dict]:
+    tl, al = track.lower(), artist.lower()
+    return [t for t in tracks if tl in t["name"].lower() and al in t["artist"].lower()]
+
+
+def _playlist_remove_api(
+    playlist: str, track: str, artist: str = "", playlist_id: str = "", song_id: str = ""
+) -> str:
+    """``playlist_id`` and ``song_id`` name the playlist and the song when already found."""
+    pid = playlist_id or amp_api.resolve_playlist_id(playlist, api_created_only=False)
     if not pid:
         return _resolve_failure_msg(f"playlist {playlist!r} not found in your library")
     tracks = amp_api.get_tracks(pid)
     if tracks is None:
         return _unreadable_playlist_msg(playlist)
-    tl = track.lower()
-    al = artist.lower()
-    matches = [
-        t for t in tracks if tl in t["name"].lower() and (not artist or al in t["artist"].lower())
-    ]
+    if song_id:
+        matches = [t for t in tracks if t["relationship_id"] == song_id]
+    else:
+        matches = _matching_tracks(tracks, track, artist)
     if not matches:
         # An EMPTY read can mean an expired/throttled session, not a genuinely
         # absent track — disambiguate instead of lying "not found".
@@ -1711,257 +1718,6 @@ def _dropped_songs_msg(dropped: list[str]) -> str:
         "recording), not a bad id, and it is silent unless checked:\n"
         + "\n".join(f"  ✗ {n}" for n in dropped)
     )
-
-
-def _playlist_add_api(
-    playlist: str,
-    track: str,
-    artist: str = "",
-    allow_duplicates: bool = False,
-    auto_add: Optional[bool] = None,
-) -> str:
-    """Add track(s) to a playlist entirely over the API (cross-platform): resolve
-    the playlist's library id, resolve each track to a catalog id (direct id, or
-    catalog search by name), and POST them. Adds to the library implicitly."""
-    # A bare playlist id (p.XXXXX) is used directly; a name goes through the rich
-    # 3-pass fuzzy matcher (handles &/and, emoji, accents).
-    fuzzy = None
-    if playlist.startswith("p.") and len(playlist) > 2 and playlist[2:].isalnum():
-        pid = playlist
-    else:
-        try:
-            pid, fuzzy = _find_api_playlist_by_name(playlist)
-        except _SameNamePlaylists as exc:
-            return str(exc)
-        if not pid:
-            pid = amp_api.resolve_playlist_id(playlist, api_created_only=False)
-    if not pid:
-        return _resolve_failure_msg(f"playlist {playlist!r} not found in your library")
-    # Honor the auto_add preference (parity with the native path): when off, a bare
-    # NAME isn't catalog-searched + added — the user opted out of that.
-    if auto_add is None:
-        auto_add = bool(get_user_preferences().get("auto_add"))
-    # De-dup against what's already in the playlist (unless allow_duplicates), so a
-    # repeated add doesn't silently stack copies — the native path does this too.
-    existing_ids: set = set()
-    existing_songs: set[tuple[str, str]] = set()
-    if not allow_duplicates:
-        current = amp_api.get_tracks(pid)
-        if current is None:
-            # Unknown contents: adding anyway could stack a duplicate. The bypass
-            # only helps a one-off failure; on an expired session or a throttle
-            # it would fail the same way, or add a write to a rate limit.
-            msg = _unreadable_playlist_msg(playlist)
-            if msg.startswith("Error: Couldn't read"):
-                msg += " To add without checking for duplicates, pass allow_duplicates=True."
-            return msg
-        for t in current:
-            existing_ids.update(
-                str(t[key]) for key in ("catalog_id", "relationship_id") if t.get(key)
-            )
-            if t.get("name"):
-                existing_songs.add(_song_key(t["name"], t.get("artist")))
-
-    items: list = []  # str catalog id, or (id, "library-songs") for a library song
-    added_names: list[str] = []
-    errors: list[str] = []
-    skipped: list[str] = []
-
-    def _dup(*song_ids: Optional[str], song_key: Optional[tuple[str, str]] = None) -> bool:
-        if allow_duplicates:
-            return False
-        return any(str(i) in existing_ids for i in song_ids) or song_key in existing_songs
-
-    for r in _resolve_track(track, artist):
-        if r.error:
-            errors.append(r.error)
-        elif r.input_type == InputType.CATALOG_ID:
-            if _dup(r.value):
-                skipped.append(f"track {r.value} (already in the playlist)")
-                continue
-            if not auto_add:
-                song, problem = _look_up_catalog_song(r.value)
-                if song is None:
-                    if problem == _THROTTLED_REASON:
-                        errors.append(_throttled_at_msg(r.value))
-                        break
-                    errors.append(problem)
-                    continue
-                if not song.library_id:
-                    skipped.append(_not_in_library_msg(song))
-                    continue
-                if _dup(song.library_id):
-                    skipped.append(f"track {r.value} (already in the playlist)")
-                    continue
-                items.append((song.library_id, "library-songs"))
-                existing_ids.add(song.library_id)
-            else:
-                items.append(r.value)
-            added_names.append(f"track {r.value}")
-            existing_ids.add(str(r.value))
-        elif r.input_type == InputType.LIBRARY_ID:
-            if _dup(r.value):
-                skipped.append(f"library track {r.value} (already in the playlist)")
-                continue
-            items.append((r.value, "library-songs"))
-            added_names.append(f"library track {r.value}")
-            existing_ids.add(r.value)
-        elif r.input_type in (InputType.NAME, InputType.JSON_OBJECT):
-            # auto_add controls whether a name NOT already in your library is pulled
-            # from the catalog (parity with native): off → only add it if it's already
-            # in your library; on → search the catalog. Either way, de-dup.
-            hit = None
-            want_artist = r.artist or artist
-            # Fetch several and pick one whose title actually corresponds, rather
-            # than trusting the search's first row.
-            try:
-                if auto_add:
-                    term = _catalog_search_term(r.value, want_artist)
-                    songs = [
-                        {
-                            "id": s["id"],
-                            "attributes": {"name": s["name"], "artistName": s["artist"]},
-                        }
-                        for s in amp_api.search_catalog_songs(term, 5)
-                    ]
-                    match, song_fuzzy = _match_catalog_song(songs, r.value, want_artist)
-                    refusal = _other_artist_refusal(match, song_fuzzy)
-                    if refusal:
-                        errors.append(f"{r.value}: {refusal}")
-                        continue
-                    if match:
-                        hit = {
-                            "id": match["id"],
-                            "name": _song_title(match),
-                            "artist": _song_credit(match),
-                        }
-                else:
-                    # By title alone: Apple's library search finds nothing for
-                    # "title artist". The picker matches the artist on the results.
-                    libs = amp_api.search_library_songs(r.value, 25)
-                    pick, _conf = _pick_resolved_song(
-                        libs, r.value, want_artist, strict_artist=True
-                    )
-                    if pick:
-                        # The catalog id goes in "id"; the library id is kept for a song
-                        # that has no catalog id.
-                        hit = {**pick, "id": pick.get("catalog_id"), "library_id": pick.get("id")}
-            except amp_api.SearchError as e:
-                errors.append(_search_failed_msg(r.value, e))
-                continue
-            if hit is None:
-                # A rate-limited search returns EMPTY, not an error — reporting
-                # the song as missing here is how a throttle silently becomes
-                # a run full of false negatives (#42). Name the real cause, and
-                # stop resolving: more requests inside Apple's rolling window
-                # only push the recovery further out.
-                if amp_api.throttled_recently(rail=amp_api.WEB):
-                    errors.append(_throttled_at_msg(r.value))
-                    break
-                if auto_add:
-                    errors.append(f"{r.value}: not found in catalog")
-                else:
-                    skipped.append(
-                        f"{r.value} (not in your library — set auto_add=True to add it from the catalog)"
-                    )
-            elif _dup(
-                hit.get("id"),
-                hit.get("library_id"),
-                song_key=(song_key := _song_key(hit["name"], hit.get("artist"))),
-            ):
-                skipped.append(f"{hit.get('name')} - {hit.get('artist')} (already in the playlist)")
-            else:
-                cid = hit.get("id")
-                items.append(cid if cid else (hit.get("library_id"), "library-songs"))
-                added_names.append(f"{hit.get('name')} - {hit.get('artist')}")
-                existing_ids.update(str(i) for i in (cid, hit.get("library_id")) if i)
-                existing_songs.add(song_key)
-        else:
-            errors.append(f"{r.value}: unsupported id type for add")
-    if not items:
-        if skipped and not errors:
-            return "Nothing added — all already in the playlist or skipped:\n  - " + "\n  - ".join(
-                skipped
-            )
-        msg = "Error: nothing to add"
-        if skipped:
-            msg += "\nSkipped: " + ", ".join(skipped)
-        if errors:
-            msg += "\n" + "\n".join(errors)
-        return msg
-    notes = "".join(f"\n  ~ skipped: {s}" for s in skipped)
-    notes += "".join(f"\n  - {e}" for e in errors)
-    ok, msg = amp_api.add_tracks(pid, items)
-    if not ok:
-        # A 401/403 is ambiguous: either the web session expired, OR the playlist
-        # was created in Music.app (the web API can't modify those). Disambiguate
-        # with a cheap session probe before blaming origin — otherwise an expired
-        # session gets the wrong cause and the wrong fix.
-        if msg.startswith("status 401") or msg.startswith("status 403"):
-            st = amp_api.session_status()
-            if st == "throttled":
-                return (
-                    f"Error: {msg}. Can't tell whether your session expired or this "
-                    "playlist just isn't writable over the web API — you're rate-limited "
-                    "right now, so the check that would distinguish them can't run. "
-                    "Retry once the window clears." + notes
-                )
-            if st == "expired":
-                return (
-                    f"Error: your web session expired — re-run `applemusic-mcp login`. ({msg})"
-                    + notes
-                )
-            return (
-                f"Error: couldn't add to '{playlist}' over the web API ({msg}). This "
-                "playlist was likely created in Music.app, which the web API can't "
-                "modify. On macOS it's edited locally instead; off macOS, add to an "
-                "API-created playlist." + notes
-            )
-        # The amp-api tracks endpoint reliably 500s ("Unable to update tracks",
-        # code 50001) for Music.app-made and Apple-curated playlists — the web API
-        # genuinely can't write them (verified in-page and external, both id forms).
-        # Say so honestly rather than surface a raw 500.
-        if "Unable to update tracks" in msg or msg.startswith("status 500"):
-            return (
-                f"Error: '{playlist}' can't be modified over the Apple Music web API "
-                "— it was created in Music.app (or is Apple-curated). On macOS the "
-                "tool edits it locally through Music.app; off macOS, the API can't "
-                "add to these playlists." + notes
-            )
-        return f"Error: {msg}{notes}"
-    # Apple answers 2xx and SILENTLY DROPS ids it won't accept, so len(items) is a
-    # request, not a receipt — reporting it as "Added N" is the #42 pattern again:
-    # a failure presenting as success. Re-read and say what actually landed.
-    # (One extra GET per add, not per track.)
-    landed: list[str] = []
-    dropped: list[str] = []
-    reread = amp_api.get_tracks(pid)
-    stored = {str(t.get(key)) for t in reread or [] for key in ("catalog_id", "relationship_id")}
-    for it, nm in zip(items, added_names):
-        if not reread:  # can be propagation lag; don't cry wolf on that
-            landed.append(
-                f"{nm} (accepted by Apple but not confirmed yet, via the Apple Music web API)"
-            )
-        elif str(it[0] if isinstance(it, tuple) else it) in stored:
-            landed.append(f"{nm} (in your library and the playlist, via the Apple Music web API)")
-        else:
-            dropped.append(nm)
-
-    # Surface the playlist fuzzy match (parity with the native path) so the user
-    # knows if "Rock" landed in "Rock & Roll Classics".
-    dest = fuzzy.matched_name if fuzzy and fuzzy.matched_name else playlist
-    if landed:
-        audit_log.log_action(
-            "add_to_playlist", {"playlist": dest, "tracks": landed, "method": "api"}
-        )
-    out = f"Added {len(landed)} track(s) to '{dest}':\n" + "\n".join(f"  + {n}" for n in landed)
-    if dropped:
-        out += f"\n\n{_dropped_songs_msg(dropped)}"
-    if reread is None:
-        out += "\n\n(Couldn't confirm what landed: re-reading the playlist failed.)"
-    if fuzzy:
-        out += f"\n{_format_fuzzy_match(fuzzy)}"
-    return out + notes
 
 
 def _search_or_empty(search, *args) -> list[dict]:
@@ -3171,11 +2927,11 @@ class _Edition:
     and nothing that tells a clean version from an explicit one."""
 
     name: str
-    artist: str
-    album: str
-    disc: int
-    track: int
-    milliseconds: int
+    artist: str = ""
+    album: str = ""
+    disc: int = 0
+    track: int = 0
+    milliseconds: int = 0
 
     @classmethod
     def from_attributes(cls, attrs: dict) -> "_Edition":
@@ -3239,9 +2995,18 @@ class _CatalogSong:
     catalog_id: str
     edition: _Edition
     library_id: str  # empty when this edition isn't in the library
+    match: str = "id"  # or how well a name matched, "exact" being the whole title
+    shown: str = ""  # what to call it, if not by title and artist
+    asked: str = ""  # the ID or name it was asked for by
+
+    @property
+    def by_name(self) -> bool:
+        return self.match != "id"
 
     @property
     def label(self) -> str:
+        if self.shown:
+            return self.shown
         name, artist = self.edition.name, self.edition.artist
         return f"{name} - {artist}" if artist else name
 
@@ -4903,6 +4668,865 @@ def _playlist_rename_folder(folder_name: str, new_name: str) -> str:
     return f"Error: {result}"
 
 
+# ---------------------------------------------------------------------------
+# Adding songs to a playlist.
+#
+# Every add goes through _add_songs: find each song, leave out duplicates, put
+# missing songs in the library, write, then check what landed. A playlist class
+# holds only what differs by route. dry_run stops before the first write, and a
+# swap reads the results, so neither can disagree with the add.
+# ---------------------------------------------------------------------------
+
+_ADDED = "added"
+_UNCONFIRMED = "unconfirmed"  # Apple accepted it, but it isn't in the playlist's listing yet
+_DROPPED = "dropped"  # Apple accepted it, then left it out
+_DUPLICATE = "duplicate"
+_NOT_OWNED = "not owned"  # not in the library, and auto_add is off
+_FAILED = "failed"
+
+
+@dataclass
+class _SongResult:
+    status: str
+    text: str  # the song's name, or for a failure the reason with the name in it
+
+
+@dataclass
+class _AddReport:
+    playlist: str
+    results: list[_SongResult] = field(default_factory=list)
+    added_to_library: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    error: str = ""  # why nothing was written, when that isn't about one song
+    fuzzy: Optional[FuzzyMatchResult] = None
+    would_add: list[_CatalogSong] = field(default_factory=list)  # dry_run only
+    contents_known: bool = True
+
+    def add(self, status: str, text: str) -> None:
+        self.results.append(_SongResult(status, text))
+
+    def texts(self, *statuses: str) -> list[str]:
+        return [r.text for r in self.results if r.status in statuses]
+
+    @property
+    def landed(self) -> bool:
+        """Whether every song asked for was added and seen in the playlist afterwards."""
+        return not self.error and {r.status for r in self.results} == {_ADDED}
+
+
+def _names_stopped_msg(name: str) -> str:
+    return (
+        f"Stopped at {name}: it and any names after it were not added to the playlist. "
+        f"{_THROTTLED_REASON}"
+    )
+
+
+def _look_up_song_to_add(song_id: str, auto_add: bool) -> tuple[Optional[_CatalogSong], str, str]:
+    """Look up an ID. Returns (song, "", "") or (None, status, reason)."""
+    song, problem = _look_up_song(song_id)
+    if song is None:
+        return None, _FAILED, problem
+    if not song.library_id and not auto_add:
+        return None, _NOT_OWNED, _not_in_library_msg(song)
+    return song, "", ""
+
+
+class _WebPlaylist:
+    """A playlist reached through Apple's web player API: every add off macOS."""
+
+    method = "api"
+    adds_to_library_first = False  # the playlist write does both
+
+    def __init__(self, playlist_id: str, label: str):
+        self.id = playlist_id
+        self.label = label
+        self.ids: set[str] = set()
+        self.songs: set[tuple[str, str]] = set()
+
+    def read(self) -> str:
+        """Load what's in the playlist. Returns why it couldn't, or ""."""
+        current = amp_api.get_tracks(self.id)
+        if current is None:
+            # The bypass only helps a one-off failure; on an expired session or a throttle
+            # it would fail the same way, or add a write to a rate limit.
+            msg = _unreadable_playlist_msg(self.label)
+            if msg.startswith("Error: Couldn't read"):
+                msg += " To add without checking for duplicates, pass allow_duplicates=True."
+            return msg
+        for t in current:
+            self.ids.update(str(t[key]) for key in ("catalog_id", "relationship_id") if t.get(key))
+            if t.get("name"):
+                self.songs.add(_song_key(t["name"], t.get("artist")))
+        return ""
+
+    def find(self, r: ResolvedInput, album: str, auto_add: bool):
+        """The song ``r`` asks for. Returns (song, "", "") or (None, status, reason)."""
+        if r.input_type == InputType.LIBRARY_ID:
+            return _CatalogSong("", _Edition(f"library track {r.value}"), r.value), "", ""
+        if r.input_type == InputType.CATALOG_ID:
+            if auto_add or r.value in self.ids:  # nothing to look up
+                return _CatalogSong(r.value, _Edition(f"track {r.value}"), ""), "", ""
+            return _look_up_song_to_add(r.value, auto_add)
+        if r.input_type not in (InputType.NAME, InputType.JSON_OBJECT):
+            return None, _FAILED, f"{r.raw or r.value}: {r.input_type.value} can't be name-matched"
+        try:
+            return self._find_in_catalog(r) if auto_add else self._find_in_library(r)
+        except amp_api.SearchError as e:
+            return None, _FAILED, _search_failed_msg(r.value, e)
+
+    def _find_in_library(self, r: ResolvedInput):
+        # By title alone: Apple's library search finds nothing for "title artist".
+        # The picker matches the artist on the results.
+        songs = amp_api.search_library_songs(r.value, 25)
+        pick, match = _pick_resolved_song(songs, r.value, r.artist, strict_artist=True)
+        if pick:
+            edition = _Edition(pick["name"], pick.get("artist") or "")
+            ids = pick.get("catalog_id") or "", pick.get("id") or ""
+            return _CatalogSong(ids[0], edition, ids[1], match), "", ""
+        if amp_api.throttled_recently(rail=amp_api.WEB):
+            return None, _FAILED, _THROTTLED_REASON
+        reason = "not in your library — set auto_add=True to add it from the catalog"
+        return None, _NOT_OWNED, f"{r.value} ({reason})"
+
+    def _find_in_catalog(self, r: ResolvedInput):
+        song, problem, fuzzy = self._search_catalog(r.value, r.artist)
+        if song is None:
+            throttled = problem == _THROTTLED_REASON
+            return None, _FAILED, problem if throttled else f"{r.value}: {problem}"
+        refusal = _other_artist_refusal(song, fuzzy)
+        if refusal:
+            return None, _FAILED, f"{r.value}: {refusal}"
+        edition = _Edition.from_attributes(song["attributes"])
+        return _CatalogSong(song["id"], edition, "", fuzzy.match_type if fuzzy else "exact"), "", ""
+
+    def _search_catalog(self, name: str, artist: str):
+        songs = [
+            {"id": s["id"], "attributes": {"name": s["name"], "artistName": s["artist"]}}
+            for s in amp_api.search_catalog_songs(_catalog_search_term(name, artist), 5)
+        ]
+        song, fuzzy = _match_catalog_song(songs, name, artist)
+        # A rate-limited search comes back EMPTY, which would read as "no such song" (#42).
+        throttled = not songs and amp_api.throttled_recently(rail=amp_api.WEB)
+        return song, _THROTTLED_REASON if throttled else "not found in catalog", fuzzy
+
+    def has(self, song: _CatalogSong, r: ResolvedInput) -> tuple[bool, str]:
+        """Whether the song is in the playlist or already asked for, and why that's unknown."""
+        if {song.catalog_id, song.library_id} & self.ids:
+            return True, ""
+        return song.by_name and _song_key(song.edition.name, song.edition.artist) in self.songs, ""
+
+    def remember(self, song: _CatalogSong) -> None:
+        self.ids.update(filter(None, (song.catalog_id, song.library_id)))
+        if song.by_name:
+            self.songs.add(_song_key(song.edition.name, song.edition.artist))
+
+    def write(self, songs: list[_CatalogSong], report: _AddReport, **_) -> None:
+        # A catalog ID is sent when there is one, unless the song is one the user owns by ID.
+        items = [
+            s.catalog_id if s.catalog_id and (s.by_name or not s.library_id)
+            else (s.library_id, "library-songs")
+            for s in songs
+        ]
+        ok, msg = amp_api.add_tracks(self.id, items)
+        if not ok:
+            report.error = self._why_refused(msg)
+            return
+        # Apple answers 2xx and SILENTLY DROPS songs it won't accept, so read it back (#42).
+        reread = amp_api.get_tracks(self.id)
+        if reread is None:
+            report.notes.append("(Couldn't confirm what landed: re-reading the playlist failed.)")
+        stored = {str(t.get(k)) for t in reread or [] for k in ("catalog_id", "relationship_id")}
+        for song, item in zip(songs, items):
+            if not reread:  # can be propagation lag; don't cry wolf on that
+                how = "accepted by Apple but not confirmed yet, via the Apple Music web API"
+                report.add(_UNCONFIRMED, f"{song.label} ({how})")
+            elif (item[0] if isinstance(item, tuple) else item) in stored:
+                how = "(in your library and the playlist, via the Apple Music web API)"
+                report.add(_ADDED, f"{song.label} {how}")
+            else:
+                report.add(_DROPPED, song.label)
+
+    def _why_refused(self, msg: str) -> str:
+        # A 401/403 is ambiguous: either the web session expired, OR the playlist
+        # was created in Music.app (the web API can't modify those). Disambiguate
+        # with a cheap session probe before blaming origin — otherwise an expired
+        # session gets the wrong cause and the wrong fix.
+        if msg.startswith("status 401") or msg.startswith("status 403"):
+            st = amp_api.session_status()
+            if st == "throttled":
+                return (
+                    f"Error: {msg}. Can't tell whether your session expired or this "
+                    "playlist just isn't writable over the web API — you're rate-limited "
+                    "right now, so the check that would distinguish them can't run. "
+                    "Retry once the window clears."
+                )
+            if st == "expired":
+                return f"Error: your web session expired — re-run `applemusic-mcp login`. ({msg})"
+            return (
+                f"Error: couldn't add to '{self.label}' over the web API ({msg}). This "
+                "playlist was likely created in Music.app, which the web API can't "
+                "modify. On macOS it's edited locally instead; off macOS, add to an "
+                "API-created playlist."
+            )
+        # The amp-api tracks endpoint reliably 500s ("Unable to update tracks",
+        # code 50001) for Music.app-made and Apple-curated playlists — the web API
+        # genuinely can't write them (verified in-page and external, both id forms).
+        if "Unable to update tracks" in msg or msg.startswith("status 500"):
+            return (
+                f"Error: '{self.label}' can't be modified over the Apple Music web API "
+                "— it was created in Music.app (or is Apple-curated). On macOS the "
+                "tool edits it locally through Music.app; off macOS, the API can't "
+                "add to these playlists."
+            )
+        return f"Error: {msg}"
+
+    def undo_info(self, report: _AddReport) -> Optional[dict]:
+        return None
+
+
+class _NamedPlaylistPreview(_WebPlaylist):
+    """dry_run for a playlist given by name. It finds songs over the API on macOS too, where
+    the add asks Music.app, so it follows Music.app's rules for artists and editions."""
+
+    def __init__(self, resolved: ResolvedPlaylist):
+        super().__init__(resolved.api_id or "", resolved.label or resolved.raw_input)
+        self.in_music_app = APPLESCRIPT_AVAILABLE and bool(resolved.applescript_name)
+
+    def read(self) -> str:
+        return super().read() if self.id else "unknown"
+
+    def find(self, r: ResolvedInput, album: str, auto_add: bool):
+        if not (self.in_music_app and r.input_type == InputType.CATALOG_ID):
+            return super().find(r, album, auto_add)
+        song, status, problem = _look_up_song_to_add(r.value, auto_add)
+        if song and (problem := _why_not_tellable_apart(song)):
+            return None, _FAILED, problem
+        return song, status, problem
+
+    def _search_catalog(self, name: str, artist: str):
+        song, problem, fuzzy = _find_matching_catalog_song(name, artist)
+        return song, problem or "Not found in catalog", fuzzy
+
+    def has(self, song: _CatalogSong, r: ResolvedInput) -> tuple[bool, str]:
+        found, problem = super().has(song, r)
+        if found or not (self.in_music_app and song.by_name):
+            return found, problem
+        # Music.app skips any credit containing the artist, and any artist if none was given.
+        title = _song_key(song.edition.name, "")[0]
+        return any(t == title and _loose_contains(r.artist, who) for t, who in self.songs), ""
+
+
+class _ApiPlaylist:
+    """A playlist given by its p. ID, reached through the Apple Music API."""
+
+    method = "api"
+    adds_to_library_first = True
+
+    def __init__(self, playlist_id: str, label: str):
+        self.id = playlist_id
+        self.label = label
+        self.tracks: list[dict] = []
+        self.asked: set[str] = set()
+        self.library_ids: list[str] = []
+
+    def read(self) -> str:
+        success, tracks = _get_playlist_track_names(self.id)
+        if success:
+            self.tracks = tracks
+            return ""
+        msg = f"{tracks}\nCouldn't read the playlist's songs, so nothing was added."
+        if tracks != _SESSION_THROTTLED_MSG:
+            msg += " To add without checking for duplicates, pass allow_duplicates=True."
+        return msg
+
+    def find(self, r: ResolvedInput, album: str, auto_add: bool):
+        if r.input_type == InputType.LIBRARY_ID:
+            return _CatalogSong("", _Edition(r.value), r.value), "", ""
+        if r.input_type not in (InputType.NAME, InputType.JSON_OBJECT):
+            return _look_up_song_to_add(r.value, auto_add)
+        try:
+            library_id, catalog_id, found = _find_track_id(r.value, r.artist, album)
+        except amp_api.SearchError as e:
+            return None, _FAILED, _search_failed_msg(r.value, e)
+        match = "exact" if found.lower().startswith(f"{r.value.lower()} - ") else "partial"
+        if library_id:
+            return _CatalogSong("", _Edition(r.value), library_id, match, found), "", ""
+        if catalog_id:
+            song, status, problem = _look_up_song_to_add(catalog_id, auto_add)
+            if song:
+                song.match, song.shown = match, found
+            return song, status, problem
+        if found:
+            return None, _FAILED, f"{r.value}: {found}"
+        if amp_api.throttled_recently(rail=amp_api.API):
+            return None, _FAILED, _THROTTLED_REASON
+        wanted = f"'{r.value}' on '{album}'" if album else f"'{r.value}'"
+        return None, _FAILED, f"Could not find {wanted} in library or catalog"
+
+    def has(self, song: _CatalogSong, r: ResolvedInput) -> tuple[bool, str]:
+        if {song.library_id, song.catalog_id} & (self.asked | {t["id"] for t in self.tracks}):
+            return True, ""
+        if not self.tracks:
+            return False, ""
+        catalog_id = song.catalog_id
+        if not catalog_id:  # only the library ID is known so far
+            details, problem = _look_up_library_song(song.library_id)
+            if details is None:
+                return False, problem
+            song.edition, catalog_id = details.edition, details.catalog_id
+        if song.by_name:
+            return bool(
+                _find_track_in_list(self.tracks, song.edition.name, song.edition.artist)
+            ), ""
+        return any(catalog_id and t["catalog_id"] == catalog_id for t in self.tracks), ""
+
+    def remember(self, song: _CatalogSong) -> None:
+        self.asked.update(filter(None, (song.library_id, song.catalog_id)))
+
+    def why_not_library_add(self, song: _CatalogSong) -> str:
+        return ""
+
+    def after_library_add(self, song: _CatalogSong) -> str:
+        """Get the new library copy's ID, which the playlist write needs (up to 1s)."""
+        problem = ""
+        for attempt in range(5):
+            if attempt > 0:
+                time.sleep(0.2)
+            # Either answer will do: whichever of the two catches up with the add first.
+            synced, problem = _look_up_catalog_song(song.catalog_id)
+            song.library_id = synced.library_id if synced else ""
+            if not song.library_id and problem != _THROTTLED_REASON:
+                edition = synced.edition if synced else song.edition
+                copy, _, problem = _find_library_song(
+                    edition, lambda row: _catalog_id_of(row) == song.catalog_id
+                )
+                song.library_id = copy.get("id", "")
+            if song.library_id:
+                return ""
+            if problem == _THROTTLED_REASON:
+                return problem
+        return problem or f"could not find '{song.label}' in library after adding"
+
+    def write(self, songs: list[_CatalogSong], report: _AddReport, **_) -> None:
+        wanted = [s.library_id for s in songs]
+        response = requests.post(
+            f"{BASE_URL}/me/library/playlists/{self.id}/tracks",
+            headers=get_headers(),
+            json={"data": [{"id": i, "type": "library-songs"} for i in wanted]},
+            timeout=REQUEST_TIMEOUT,
+        )
+        if response.status_code in (403, 500):
+            report.error = (
+                "Error: Cannot edit this playlist (not API-created). Use playlist_name on macOS."
+            )
+            return
+        response.raise_for_status()
+
+        # Apple's reads lag its writes, so a song has to stay missing to count as dropped.
+        stored: set[str] = set()
+        for attempt in range(_VERIFY_ATTEMPTS):
+            if attempt > 0:
+                time.sleep(_VERIFY_DELAY_S)
+            success, updated = _get_playlist_track_names(self.id)
+            stored = {t["id"] for t in updated} if success else set()
+            if not success or stored.issuperset(wanted):
+                break
+        for song in songs:
+            if not stored:
+                how = "accepted by Apple but not confirmed yet"
+                report.add(_UNCONFIRMED, f"{song.label} ({how})")
+            elif song.library_id in stored:
+                report.add(_ADDED, f"{song.label} (in your library and the playlist, via the Apple Music API)")
+            else:
+                report.add(_DROPPED, song.label)
+                continue
+            self.library_ids.append(song.library_id)
+
+    def undo_info(self, report: _AddReport) -> Optional[dict]:
+        return {"playlist_id": self.id, "library_ids": self.library_ids}
+
+
+class _MusicAppPlaylist:
+    """A playlist in Music.app on this Mac, which can edit ones the APIs can't."""
+
+    method = "applescript"
+    adds_to_library_first = True
+
+    def __init__(self, resolved: ResolvedPlaylist):
+        self.id = resolved.applescript_name
+        self.label = resolved.label
+        self.asked: list[_CatalogSong] = []
+
+    def read(self) -> str:
+        return ""  # each song is looked for on its own
+
+    def find(self, r: ResolvedInput, album: str, auto_add: bool):
+        if r.input_type in (InputType.NAME, InputType.JSON_OBJECT):
+            # Music.app finds it by name during the write.
+            return _CatalogSong("", _Edition(r.value, r.artist, album), "", "name"), "", ""
+        if not capabilities.current().network:
+            return None, _FAILED, capabilities.denied_message("Adding by track ID", "api")
+        if not _can_use_library_api():
+            return None, _FAILED, (
+                "Track IDs require an API token on macOS (resolving the ID's "
+                "catalog metadata uses the REST API). To add by ID without a "
+                "token, pass the track by name instead. To configure an API "
+                "token, run `applemusic-mcp login` (browser sign-in, no Apple "
+                "Developer account) or `applemusic-mcp login --dev`."
+            )
+        song, status, problem = _look_up_song_to_add(r.value, auto_add)
+        if song and (problem := _why_not_tellable_apart(song)):
+            return None, _FAILED, problem
+        return song, status, problem
+
+    def has(self, song: _CatalogSong, r: ResolvedInput) -> tuple[bool, str]:
+        if song.by_name:
+            return False, ""  # checked during the write, after the songs before it
+        copies, problem = _find_copies(song.edition, self.id)
+        asked_twice = any(song.is_same_song(other) for other in self.asked)
+        return bool(copies) or asked_twice, problem
+
+    def remember(self, song: _CatalogSong) -> None:
+        if not song.by_name:
+            self.asked.append(song)
+
+    def why_not_library_add(self, song: _CatalogSong) -> str:
+        """Two versions that look the same can't be told apart once both are here."""
+        if song.by_name:
+            return ""
+        lookalike = any(
+            song.edition.looks_like(other.edition) or other.edition.looks_like(song.edition)
+            for other in self.asked
+            if not song.is_same_song(other)
+        )
+        return _lookalike_msg(song.edition) if lookalike else ""
+
+    def after_library_add(self, song: _CatalogSong) -> str:
+        return ""  # the write waits for the sync, once for every song
+
+    def write(
+        self,
+        songs: list[_CatalogSong],
+        report: _AddReport,
+        *,
+        verify: bool,
+        auto_add: bool,
+        allow_duplicates: bool,
+    ) -> None:
+        started = time.monotonic()
+        for song in songs:
+            if not allow_duplicates:
+                # Again, since a song before this one may have put it there.
+                there, problem = self._is_there(song)
+                if problem:
+                    report.add(_FAILED, _unchecked_msg(song.edition.name, problem))
+                    continue
+                if there:
+                    report.add(_DUPLICATE, song.edition.name)
+                    continue
+            if not song.by_name:
+                self._attach_copy(song, report, verify, started)
+            elif not self._attach_by_name(song.edition, report, verify, auto_add):
+                break
+
+    def _is_there(self, song: _CatalogSong) -> tuple[bool, str]:
+        if song.by_name:
+            ok, found = asc.track_exists_in_playlist(
+                self.id, song.edition.name, song.edition.artist or None
+            )
+            return ok and bool(found), "" if ok else str(found)
+        copies, problem = _find_copies(song.edition, self.id)
+        return bool(copies), problem
+
+    def _attach_copy(
+        self, song: _CatalogSong, report: _AddReport, verify: bool, started: float
+    ) -> None:
+        """Attach the exact library copy an ID names."""
+        edition = song.edition
+        name = edition.name
+        if not song.library_id:
+            _wait_for_local_sync(lambda: bool(_find_copies(edition)[0]), started, report.notes)
+        copy_id, problem = _find_song_in_music_app(song)
+        if not problem and not copy_id:
+            problem = _not_in_music_app_msg(edition)
+        if problem:
+            report.add(_FAILED, problem)
+            return
+        before, problem = _find_copies(edition, self.id)
+        if problem:
+            report.add(_FAILED, _attach_error(name, problem))
+            return
+
+        def is_added() -> bool:
+            return _find_copies(edition, self.id)[0].count(copy_id) > before.count(copy_id)
+
+        # `duplicate` can report success without adding anything, so check, then retry once.
+        success, result = asc.add_track_to_playlist(self.id, name, track_id=copy_id)
+        if not success:
+            report.add(_FAILED, _attach_error(name, result))
+            return
+        if verify and not _stays_in_playlist(is_added):
+            time.sleep(_VERIFY_DELAY_S)
+            copies, problem = _find_copies(edition, self.id)
+            if problem:  # it may be there already, so adding again could repeat it
+                report.add(
+                    _FAILED,
+                    f"{name}: couldn't confirm it's in the playlist ({problem}). Check "
+                    "the playlist before adding it again.",
+                )
+                return
+            if copies.count(copy_id) <= before.count(copy_id):
+                success, result = asc.add_track_to_playlist(self.id, name, track_id=copy_id)
+                if not success or not _stays_in_playlist(is_added):
+                    detail = "verify failed" if success else result
+                    report.add(_FAILED, f"{name}: {self._reverted_msg()} Detail: {detail}")
+                    return
+        report.add(_ADDED, f"{song.label} (via Music.app)")
+
+    def _attach_by_name(
+        self, wanted: _Edition, report: _AddReport, verify: bool, auto_add: bool
+    ) -> bool:
+        """Attach the song Music.app finds by name, else the catalog's with ``auto_add``.
+        Returns False when Apple is rate-limiting, so the rest can't be added either."""
+        name, artist = wanted.name, wanted.artist
+        ask = (self.id, name, artist or None, wanted.album or None)
+        success, result, split = _smart_as_add_track_to_playlist(*ask)
+        # A split name was already checked by the helper.
+        if success and split is None and verify:
+            if not _verify_track_in_playlist(self.id, name, artist):
+                time.sleep(_VERIFY_DELAY_S)
+                success, result, split = _smart_as_add_track_to_playlist(*ask)
+                if success and not _verify_track_in_playlist(self.id, name, artist):
+                    success, result = False, self._reverted_msg()
+        if success:
+            if split:
+                report.notes.append(f"Resolved '{name}' → '{split[0]}' by '{split[1]}'")
+                name, artist = split
+            report.add(_ADDED, f"{name} - {artist} (via Music.app)" if artist else f"{name} (via Music.app)")
+        elif "Track not found" not in result:
+            report.add(_FAILED, _attach_error(name, result))
+        elif not auto_add:
+            report.add(
+                _FAILED,
+                f"{name}: not in your library. Set auto_add=True to find it via the Apple "
+                "Music catalog.",
+            )
+        else:
+            success, result, notes = _unified_auto_search_to_playlist(name, artist, self.id)
+            report.notes.extend(notes)
+            if result == _THROTTLED_REASON:
+                report.add(_FAILED, _throttled_at_msg(name))
+                return False
+            report.add(_ADDED if success else _FAILED, result if success else f"{name}: {result}")
+        return True
+
+    def _reverted_msg(self) -> str:
+        return (
+            "AppleScript reported success but the track did not persist after retry — "
+            f"Music.app silently reverted the edit to '{self.label}' server-side (an Apple bug; "
+            "a manual add fails the same way). Quit and reopen Music.app, then retry; "
+            "re-adding without relaunching won't stick."
+        )
+
+    def undo_info(self, report: _AddReport) -> Optional[dict]:
+        return {"playlist_name": self.id, "tracks": report.texts(_ADDED)}
+
+
+def _add_songs(
+    playlist: _WebPlaylist | _ApiPlaylist | _MusicAppPlaylist,
+    wanted: list[ResolvedInput],
+    *,
+    album: str = "",
+    allow_duplicates: bool,
+    auto_add: bool,
+    verify: bool = True,
+    dry_run: bool = False,
+) -> _AddReport:
+    """Add songs to a playlist, in the order asked. With ``dry_run``, only work out which."""
+    report = _AddReport(playlist.label)
+    if dry_run or not allow_duplicates:
+        # Before any write: with its contents unknown, adding could stack a duplicate (#96).
+        problem = playlist.read()
+        report.contents_known = not problem
+        if problem and not dry_run:
+            report.error = problem
+            return report
+
+    ready: list[_CatalogSong] = []
+    names_stopped = False
+    for r in wanted:
+        by_name = r.input_type in (InputType.NAME, InputType.JSON_OBJECT)
+        if r.error:
+            report.add(_FAILED, f"{r.raw or r.value}: {r.error}")
+            continue
+        if by_name and names_stopped:
+            continue
+        song, status, problem = playlist.find(r, album, auto_add)
+        if song and not allow_duplicates:
+            found, problem = playlist.has(song, r)
+            if found:
+                name = f"track {r.value}" if dry_run and not by_name else song.label
+                report.add(_DUPLICATE, name)
+                continue
+            if problem and problem != _THROTTLED_REASON:
+                status, problem = _FAILED, _unchecked_msg(song.label, problem)
+        if song and not problem and playlist.adds_to_library_first:
+            problem = playlist.why_not_library_add(song)
+        if (
+            song
+            and not problem
+            and not dry_run
+            and playlist.adds_to_library_first
+            and song.catalog_id
+            and not song.library_id
+        ):
+            success, problem = _add_catalog_song_to_library(song)
+            if success:
+                report.added_to_library.append(song.label)
+                problem = playlist.after_library_add(song)
+            elif problem != _THROTTLED_REASON:
+                problem = f"{song.label}: library add not confirmed: {problem}"
+        if problem == _THROTTLED_REASON:
+            if by_name and not song:  # IDs may not need a search
+                report.add(_FAILED, _names_stopped_msg(r.value))
+                names_stopped = True
+                continue
+            report.add(_FAILED, _throttled_at_msg(r.value))
+            break
+        if song is None or problem:
+            report.add(status or _FAILED, problem)
+            continue
+        song.asked = r.value
+        playlist.remember(song)
+        ready.append(song)
+
+    if dry_run:
+        report.would_add = ready
+    elif ready:
+        try:
+            playlist.write(
+                ready,
+                report,
+                verify=verify,
+                auto_add=auto_add,
+                allow_duplicates=allow_duplicates,
+            )
+        except requests.exceptions.RequestException as e:
+            report.error = _api_error(e)
+        except (FileNotFoundError, ValueError) as e:
+            report.error = f"Error: {e}"
+        added = report.texts(_ADDED, _UNCONFIRMED)
+        if added:
+            audit_log.log_action(
+                "add_to_playlist",
+                {"playlist": playlist.label, "tracks": added, "method": playlist.method},
+                undo_info=playlist.undo_info(report),
+            )
+    return report
+
+
+def _album_songs(album: str, artist: str) -> tuple[list[ResolvedInput], list[str], str]:
+    """Every song on the album(s), by catalog ID. Returns (songs, notes, error)."""
+    # Album resolution requires the catalog API — there's no AppleScript
+    # equivalent for fetching an album's tracklist by name.
+    if not capabilities.current().network:
+        return [], [], "Error: " + capabilities.denied_message("Adding by album", "api")
+    if not _can_use_library_api():
+        return [], [], (
+            "Error: Adding by album requires an API token (the album's "
+            "tracklist is fetched from the catalog). To add tracks "
+            "without a token, pass them by name. To configure an API "
+            "token, run `applemusic-mcp login` (browser sign-in, no Apple "
+            "Developer account) or `applemusic-mcp login --dev`."
+        )
+    songs: list[ResolvedInput] = []
+    notes: list[str] = []
+
+    def get(path: str, params: dict) -> requests.Response:
+        return requests.get(
+            f"{BASE_URL}/catalog/{get_storefront()}/{path}",
+            headers=get_headers(),
+            params=params,
+            timeout=REQUEST_TIMEOUT,
+        )
+
+    for r in _resolve_album(album, artist):
+        if r.error:
+            notes.append(f"Album error: {r.error}")
+            continue
+        try:
+            album_id, label = r.value, r.value
+            if r.input_type in (InputType.NAME, InputType.JSON_OBJECT):
+                query = f"{r.value} {r.artist}" if r.artist else r.value
+                response = get("search", {"term": query, "types": "albums", "limit": 5})
+                if response.status_code != 200:
+                    notes.append(f"Album '{r.value}': API error {response.status_code}")
+                    continue
+                albums = response.json().get("results", {}).get("albums", {}).get("data", [])
+                if not albums:
+                    notes.append(f"Album '{r.value}': not found in catalog")
+                    continue
+                found = next(
+                    (
+                        a
+                        for a in albums
+                        if _loose_contains(r.value, a.get("attributes", {}).get("name", ""))
+                        and _loose_contains(r.artist, a.get("attributes", {}).get("artistName", ""))
+                    ),
+                    albums[0],
+                )
+                album_id = found.get("id")
+                label = f"'{found.get('attributes', {}).get('name', r.value)}'"
+            elif r.input_type != InputType.CATALOG_ID:
+                continue
+            response = get(f"albums/{album_id}/tracks", {"limit": 100})
+            if response.status_code != 200:
+                notes.append(f"Album {label}: API error {response.status_code}")
+                continue
+            tracks = [t["id"] for t in response.json().get("data", []) if t.get("id")]
+            notes.append(f"Album {label}: found {len(tracks)} tracks")
+            songs.extend(ResolvedInput(InputType.CATALOG_ID, t, raw=t) for t in tracks)
+        except Exception as e:
+            notes.append(f"Album '{r.value}': {_api_error(e)}")
+    return songs, notes, ""
+
+
+def _is_api_playlist_id(playlist: str) -> bool:
+    return playlist.startswith("p.") and len(playlist) > 2 and playlist[2:].isalnum()
+
+
+def _find_web_playlist(playlist: str) -> tuple[Optional[_WebPlaylist], Optional[FuzzyMatchResult], str]:
+    """Returns (playlist, fuzzy match, "") or (None, None, error)."""
+    if _is_api_playlist_id(playlist):
+        return _WebPlaylist(playlist, playlist), None, ""
+    try:
+        playlist_id, fuzzy = _find_api_playlist_by_name(playlist)
+    except _SameNamePlaylists as exc:
+        return None, None, str(exc)
+    if not playlist_id:
+        playlist_id = amp_api.resolve_playlist_id(playlist, api_created_only=False)
+    if not playlist_id:
+        return None, None, _resolve_failure_msg(f"playlist {playlist!r} not found in your library")
+    return _WebPlaylist(playlist_id, fuzzy.matched_name if fuzzy else playlist), fuzzy, ""
+
+
+def _playlist_add_report(
+    playlist: str,
+    track: str = "",
+    album: str = "",
+    artist: str = "",
+    allow_duplicates: bool = False,
+    verify: bool = True,
+    auto_add: Optional[bool] = None,
+    target: Optional[ResolvedPlaylist] = None,
+    web: bool = False,
+) -> _AddReport:
+    """Add to a playlist and report on each song. ``target`` is ``playlist`` when already
+    resolved; ``web`` uses the web player API, for adding off macOS."""
+    playlist = playlist.strip()
+    if not playlist:
+        return _AddReport(playlist, error="Error: playlist parameter required")
+    if not track and not album:
+        return _AddReport(playlist, error="Error: Provide track or album parameter")
+    if auto_add is None:
+        auto_add = bool(get_user_preferences().get("auto_add"))
+
+    destination: _WebPlaylist | _ApiPlaylist | _MusicAppPlaylist | None
+    fuzzy = None
+    if web and target:
+        destination, fuzzy = _WebPlaylist(target.api_id, target.label), target.fuzzy_match
+    elif web:
+        destination, fuzzy, error = _find_web_playlist(playlist)
+        if destination is None:
+            return _AddReport(playlist, error=error)
+    elif _is_api_playlist_id(playlist):
+        destination = _ApiPlaylist(playlist, playlist)
+    else:
+        resolved = target or _resolve_playlist(playlist)
+        if resolved.error:
+            return _AddReport(playlist, error=resolved.error)
+        fuzzy = resolved.fuzzy_match
+        # Music.app can edit playlists the API can't, so on a Mac songs go through it.
+        in_music_app = APPLESCRIPT_AVAILABLE and bool(resolved.applescript_name)
+        if resolved.api_id and not (in_music_app and track):
+            destination = _ApiPlaylist(resolved.api_id, resolved.label or resolved.api_id)
+        elif in_music_app:
+            destination = _MusicAppPlaylist(resolved)
+        else:
+            return _AddReport(
+                playlist,
+                error=(
+                    "Error: couldn't find that playlist over the Apple Music API "
+                    "(on Windows/Linux playlists are resolved via the API, not Music.app). "
+                    "Check the exact name with playlist(action='list', filter='...'), or pass "
+                    "its id (p.XXX). Note: adding a whole ALBUM to a playlist isn't supported "
+                    "off macOS — add by track instead."
+                ),
+            )
+
+    notes: list[str] = []
+    if track:  # an album given with it picks the version
+        wanted = _resolve_track(track, artist)
+    else:
+        wanted, notes, error = _album_songs(album, artist)
+        if error:
+            return _AddReport(playlist, error=error)
+        album = ""
+    report = _add_songs(
+        destination,
+        wanted,
+        album=album,
+        allow_duplicates=allow_duplicates,
+        auto_add=auto_add,
+        verify=verify,
+    )
+    report.notes[:0] = notes
+    report.fuzzy = fuzzy
+    failed = report.texts(_FAILED)
+    if failed and not auto_add and not report.texts(_ADDED) and "auto_add" not in "".join(failed):
+        report.notes.append(
+            "💡 Tip: Enable auto_add to automatically find and add tracks from catalog"
+        )
+    return report
+
+
+def _render_add(report: _AddReport) -> str:
+    added = report.texts(_ADDED, _UNCONFIRMED)
+    dropped = report.texts(_DROPPED)
+    # Songs can share one reason, such as a missing sign-in: say it once.
+    failed = list(dict.fromkeys(report.texts(_FAILED)))
+    lines: list[str] = []
+    if report.error:
+        lines.append(report.error)
+    elif added and failed:
+        lines.append(f"Added {len(added)} track(s), {len(failed)} failed:")
+    elif added or dropped:
+        lines.append(f"Added {len(added)} track(s) to '{report.playlist}':")
+    elif not failed:
+        lines.append(f"No tracks added to '{report.playlist}'.")
+    lines.extend(f"  + {t}" for t in added)
+    if dropped:
+        lines.append(f"\n{_dropped_songs_msg(dropped)}")
+    lines.extend(
+        f"Skipped duplicate: {t} (already in the playlist)" for t in report.texts(_DUPLICATE)
+    )
+    lines.extend(f"Skipped: {t}" for t in report.texts(_NOT_OWNED))
+    if failed:
+        lines.append("Errors:")
+        lines.extend(f"  - {t}" for t in failed)
+    if report.notes:
+        lines.append("\n" + "\n".join(report.notes))
+    if report.added_to_library:
+        lines.append("\nAdded to your library (Apple accepted the request):")
+        lines.extend(f"  + {t}" for t in report.added_to_library)
+    return "\n".join(lines) + _format_fuzzy_match(report.fuzzy)
+
+
+def _playlist_add(*args, **kwargs) -> str:
+    """Add to a playlist; see _playlist_add_report."""
+    return _render_add(_playlist_add_report(*args, **kwargs))
+
+
 def _playlist_add_preview(
     playlist: str,
     track: str,
@@ -4914,14 +5538,10 @@ def _playlist_add_preview(
 ) -> str:
     """``dry_run=True``: what would this add put in the playlist? Writes nothing.
 
-    Deliberately scoped to RESOLUTION and DUPLICATES — the two things that go wrong
-    silently. It does NOT claim to predict whether the write itself succeeds: on
-    macOS the native path library-adds a catalog track over the API and only then
-    attaches it, so the attach genuinely isn't knowable without performing the
-    library add first. Predicting it would be a guess dressed as a preview.
-
-    One implementation for both rails, because resolution is rail-independent —
-    only the write mechanism differs.
+    Runs the add itself, stopped before the first write, so it covers which songs match
+    and which are duplicates. It does NOT claim to predict whether the write succeeds: on
+    macOS a catalog track is added to the library first and only then attached, so that
+    isn't knowable without doing it.
     """
     if not playlist.strip():
         return "Error: playlist parameter required"
@@ -4929,168 +5549,29 @@ def _playlist_add_preview(
         return "Error: dry_run needs `track` (album previews aren't supported yet)"
 
     if auto_add is None:
-        auto_add = get_user_preferences().get("auto_add", False)
+        auto_add = bool(get_user_preferences().get("auto_add"))
 
     resolved = _resolve_playlist(playlist.strip())
     if resolved.error:
         return resolved.error
     dest = resolved.label or resolved.api_id or playlist.strip()
-    attaches_in_music_app = APPLESCRIPT_AVAILABLE and bool(resolved.applescript_name)
     heading = f"=== DRY RUN for {dest!r} — nothing was added ==="
     if replace and APPLESCRIPT_AVAILABLE:
         _, problem = _pin_tracks_to_replace(resolved.applescript_name, replace)
         if problem:
             return f"{heading}\n\nWould not start the swap. {problem}"
 
-    # Existing contents, so "already there" is reported rather than discovered at
-    # write time. Best-effort: without an api_id we simply can't diff, and saying
-    # so is better than implying the playlist is empty.
-    existing_ids: set[str] = set()
-    existing_songs: set[tuple[str, str]] = set()
-    dup_known = False
-    if resolved.api_id:
-        current = amp_api.get_tracks(resolved.api_id)
-        dup_known = current is not None  # [] is an empty playlist, None a failed read
-        for t in current or []:
-            existing_ids.update(
-                str(t[key]) for key in ("catalog_id", "relationship_id") if t.get(key)
-            )
-            if t.get("name"):
-                existing_songs.add(_song_key(t["name"], t.get("artist")))
-
-    def _dup(song_ids: set[str], name: str, found_artist: str, *, asked_artist: str) -> bool:
-        if song_ids & existing_ids:
-            return True
-        song_key = _song_key(name, found_artist)
-        if not APPLESCRIPT_AVAILABLE:
-            return song_key in existing_songs
-        # The macOS add skips any credit containing the artist, and any artist if none was given.
-        wanted = asked_artist if resolved.applescript_name else found_artist
-        return any(
-            title == song_key[0] and _loose_contains(wanted, credit)
-            for title, credit in existing_songs
-        )
-
-    would_add: list[dict] = []
-    would_skip: list[str] = []
-    problems: list[str] = []
-
-    all_inputs = _resolve_track(track, artist)
-    considered, deferred = all_inputs[:_MATCH_DEFAULT_CAP], all_inputs[_MATCH_DEFAULT_CAP:]
-    for r in considered:
-        if r.error:
-            problems.append(f"{r.raw or r.value}: {r.error}")
-            continue
-        if r.input_type == InputType.CATALOG_ID:
-            if not allow_duplicates and str(r.value) in existing_ids:
-                would_skip.append(f"track {r.value} (already in {dest!r})")
-                continue
-            if attaches_in_music_app or not auto_add:
-                catalog_song, problem = _look_up_catalog_song(r.value)
-                if catalog_song and not catalog_song.library_id and not auto_add:
-                    would_skip.append(_not_in_library_msg(catalog_song))
-                    continue
-                if catalog_song and attaches_in_music_app:
-                    problem = _why_not_tellable_apart(catalog_song)
-                if problem == _THROTTLED_REASON:
-                    problems.append(_throttled_at_msg(r.value))
-                    break
-                if catalog_song is None or problem:
-                    problems.append(problem)
-                    continue
-                if catalog_song.library_id:
-                    if not allow_duplicates and catalog_song.library_id in existing_ids:
-                        would_skip.append(f"track {r.value} (already in {dest!r})")
-                        continue
-                    existing_ids.add(catalog_song.library_id)
-            would_add.append({"input": r.value, "id": r.value, "confidence": "id"})
-            existing_ids.add(str(r.value))
-            continue
-        if r.input_type == InputType.LIBRARY_ID:
-            if not allow_duplicates and r.value in existing_ids:
-                would_skip.append(f"track {r.value} (already in {dest!r})")
-                continue
-            would_add.append({"input": r.value, "id": r.value, "confidence": "id"})
-            existing_ids.add(r.value)
-            continue
-        if r.input_type not in (InputType.NAME, InputType.JSON_OBJECT):
-            problems.append(f"{r.raw or r.value}: {r.input_type.value} can't be name-matched")
-            continue
-
-        if not auto_add:
-            # Mirror the real add: with auto_add off it attaches only what's ALREADY
-            # in your library and never pulls from the catalog. Searching the catalog
-            # here would promise adds that the real run skips.
-            # By title alone, as the real add does (see _playlist_add_api).
-            try:
-                libs = amp_api.search_library_songs(r.value, 25)
-            except amp_api.SearchError as e:
-                problems.append(_search_failed_msg(r.value, e))
-                continue
-            pick, lib_conf = _pick_resolved_song(
-                libs, r.value, r.artist or artist, strict_artist=True
-            )
-            libs = [pick] if pick else []
-            if not libs:
-                if amp_api.throttled_recently(rail=amp_api.WEB):
-                    problems.append(_throttled_at_msg(r.value))
-                    break
-                would_skip.append(
-                    f"{r.value} (not in your library — set auto_add=True to add it "
-                    "from the catalog)"
-                )
-                continue
-            name = libs[0].get("name", r.value)
-            cid = libs[0].get("catalog_id") or libs[0].get("id", "")
-            song_ids = {str(libs[0][key]) for key in ("catalog_id", "id") if libs[0].get(key)}
-            if not allow_duplicates and _dup(
-                song_ids, name, libs[0].get("artist", ""), asked_artist=r.artist or artist
-            ):
-                would_skip.append(f"{name} - {libs[0].get('artist', '')} (already in {dest!r})")
-                continue
-            existing_ids.update(song_ids)
-            would_add.append(
-                {
-                    "input": r.value,
-                    "id": cid,
-                    "name": name,
-                    "artist": libs[0].get("artist", ""),
-                    "album": "",
-                    "confidence": lib_conf or "partial",
-                }
-            )
-            continue
-
-        song, err, fuzzy = _find_matching_catalog_song(r.value, r.artist or artist)
-        if song is None:
-            if err == _THROTTLED_REASON:
-                problems.append(_throttled_at_msg(r.value))
-                break
-            problems.append(f"{r.value}: {err or 'Not found in catalog'}")
-            continue
-        refusal = _other_artist_refusal(song, fuzzy)
-        if refusal:
-            problems.append(f"{r.value}: {refusal}")
-            continue
-        attrs = song.get("attributes", {})
-        name = attrs.get("name", "")
-        cid = song.get("id", "")
-        if not allow_duplicates and _dup(
-            {str(cid)}, name, attrs.get("artistName", ""), asked_artist=r.artist or artist
-        ):
-            would_skip.append(f"{name} - {attrs.get('artistName', '')} (already in {dest!r})")
-            continue
-        existing_ids.add(str(cid))
-        would_add.append(
-            {
-                "input": r.value,
-                "id": cid,
-                "name": name,
-                "artist": attrs.get("artistName", ""),
-                "album": attrs.get("albumName", ""),
-                "confidence": fuzzy.match_type if fuzzy else "exact",
-            }
-        )
+    by_id_on_mac = APPLESCRIPT_AVAILABLE and _is_api_playlist_id(playlist.strip())
+    wanted = _resolve_track(track, artist)
+    considered, deferred = wanted[:_MATCH_DEFAULT_CAP], wanted[_MATCH_DEFAULT_CAP:]
+    report = _add_songs(
+        _ApiPlaylist(resolved.api_id, dest) if by_id_on_mac else _NamedPlaylistPreview(resolved),
+        considered,
+        album=album,
+        allow_duplicates=allow_duplicates,
+        auto_add=auto_add,
+        dry_run=True,
+    )
 
     lines = [heading]
     if replace:
@@ -5098,20 +5579,22 @@ def _playlist_add_preview(
             f"(Swap preview: {replace!r} would be removed ONLY after the add is "
             "confirmed to have landed. Nothing is removed by this dry run.)"
         )
+    would_add = report.would_add
     if would_add:
         lines.append(f"\nWould add ({len(would_add)}):")
-        for m in would_add:
-            if m["confidence"] == "id":
-                lines.append(f"  + track {m['id']}")
+        for song in would_add:
+            if not song.by_name:
+                lines.append(f"  + track {song.asked}")
                 continue
-            mark = "=" if m["confidence"] == "exact" else "?"
-            lines.append(
-                f"  {mark} {m['input']!r} -> {m['name']} - {m['artist']} "
-                f"[{m['album']}]  {m['id']}"
-            )
+            mark = "=" if song.match == "exact" else "?"
+            on = f"[{song.edition.album}]  {song.catalog_id or song.library_id}"
+            lines.append(f"  {mark} {song.asked!r} -> {song.label} {on}")
+    would_skip = [f"{t} (already in {dest!r})" for t in report.texts(_DUPLICATE)]
+    would_skip += report.texts(_NOT_OWNED)
     if would_skip:
         lines.append(f"\nWould skip ({len(would_skip)}):")
         lines.extend(f"  ~ {s}" for s in would_skip)
+    problems = report.texts(_FAILED)
     if problems:
         lines.append(f"\nWould fail ({len(problems)}):")
         lines.extend(f"  x {p}" for p in problems)
@@ -5125,697 +5608,26 @@ def _playlist_add_preview(
         lines.append("\nauto_add=True — songs not in your library would be added to it too.")
     if allow_duplicates:
         lines.append("\nallow_duplicates=True — duplicates are NOT being filtered out.")
-    if album:
+    if album and not by_id_on_mac:
         lines.append(f"\nNote: this preview ignores album={album!r}, so the versions may differ.")
-    if not dup_known:
+    if not report.contents_known:
         lines.append(
             "\nNote: couldn't read the playlist's current contents, so songs already in it "
             "aren't accounted for above."
         )
-    inexact = [m for m in would_add if m["confidence"] not in ("exact", "id")]
+    inexact = [s for s in would_add if s.by_name and s.match != "exact"]
     if inexact:
         lines.append(
             f"\n!! {len(inexact)} of these didn't match the title outright — a missing "
             "apostrophe or a title without an artist can land on a different act, and one "
             "title often maps to several catalog editions:"
         )
-        lines.extend(f"   {m['input']!r} -> {m['name']} - {m['artist']}" for m in inexact)
+        lines.extend(f"   {s.asked!r} -> {s.label}" for s in inexact)
     lines.append(
         "\nThis previews matching and duplicates only; it does not predict whether the "
         "write itself succeeds. Re-run without dry_run to apply."
     )
     return "\n".join(lines)
-
-
-def _playlist_add(
-    playlist: str = "",
-    track: str = "",
-    album: str = "",
-    artist: str = "",
-    allow_duplicates: bool = False,
-    verify: bool = True,
-    auto_add: Optional[bool] = None,
-    target: Optional[ResolvedPlaylist] = None,
-) -> str:
-    """Internal: Add to playlist. ``target`` is ``playlist`` when already resolved."""
-    steps = []  # Track what we did for verbose output
-
-    if not playlist.strip():
-        return "Error: playlist parameter required"
-
-    if not track and not album:
-        return "Error: Provide track or album parameter"
-
-    # Convert resolved inputs to internal format
-    ids_list = []
-    names_list = []
-
-    # Resolve track input - handles ID, name, CSV, JSON
-    if track:
-        resolved_tracks = _resolve_track(track, artist)
-        for r in resolved_tracks:
-            if r.error:
-                return f"Error parsing track input: {r.error}"
-            if r.input_type in (
-                InputType.CATALOG_ID,
-                InputType.LIBRARY_ID,
-                InputType.PERSISTENT_ID,
-            ):
-                ids_list.append(r.value)
-            elif r.input_type in (InputType.NAME, InputType.JSON_OBJECT):
-                names_list.append({"name": r.value, "artist": r.artist})
-
-    # Resolve playlist with fuzzy matching
-    # Always resolve first to get fuzzy-matched name, then decide API vs AppleScript mode
-    playlist_str = playlist.strip()
-    resolved: ResolvedPlaylist
-    if playlist_str.startswith("p.") and len(playlist_str) > 2 and playlist_str[2:].isalnum():
-        # Explicit playlist ID - use API mode only (no fuzzy matching needed)
-        resolved = ResolvedPlaylist(
-            raw_input=playlist_str,
-            api_id=playlist_str,
-            applescript_name=None,  # Not available for ID-only input
-        )
-    else:
-        # Resolve playlist with fuzzy matching
-        resolved = target or _resolve_playlist(playlist_str)
-        if resolved.error:
-            return resolved.error
-
-        # If we have tracks (names or IDs) and AppleScript is available, prefer AppleScript mode
-        # But use the fuzzy-matched applescript_name, not the raw input!
-        if APPLESCRIPT_AVAILABLE and (names_list or ids_list) and resolved.applescript_name:
-            # Clear api_id to force AppleScript mode (searches library directly)
-            resolved = ResolvedPlaylist(
-                raw_input=resolved.raw_input,
-                api_id=None,
-                applescript_name=resolved.applescript_name,
-                fuzzy_match=resolved.fuzzy_match,
-            )
-
-    # Resolve album input - get all tracks from album(s)
-    # When track is also provided, album acts as disambiguation filter (not "add whole album")
-    if album and not track:
-        # Album resolution requires the catalog API — there's no AppleScript
-        # equivalent for fetching an album's tracklist by name. Without a
-        # token we'd leak "Developer token not found" (same class as the
-        # ID-guard below). Tell the user clearly what's needed.
-        if not capabilities.current().network:
-            return "Error: " + capabilities.denied_message("Adding by album", "api")
-        if not _can_use_library_api():
-            return (
-                "Error: Adding by album requires an API token (the album's "
-                "tracklist is fetched from the catalog). To add tracks "
-                "without a token, pass them by name. To configure an API "
-                "token, run `applemusic-mcp login` (browser sign-in, no Apple "
-                "Developer account) or `applemusic-mcp login --dev`."
-            )
-        resolved_albums = _resolve_album(album, artist)
-        for r in resolved_albums:
-            if r.error:
-                steps.append(f"Album error: {r.error}")
-                continue
-
-            album_tracks = []
-            try:
-                headers = get_headers()
-                if r.input_type == InputType.CATALOG_ID:
-                    # Direct album ID - fetch tracks
-                    response = requests.get(
-                        f"{BASE_URL}/catalog/{get_storefront()}/albums/{r.value}/tracks",
-                        headers=headers,
-                        params={"limit": 100},
-                        timeout=REQUEST_TIMEOUT,
-                    )
-                    if response.status_code == 200:
-                        album_tracks = response.json().get("data", [])
-                        steps.append(f"Album {r.value}: found {len(album_tracks)} tracks")
-                    else:
-                        steps.append(f"Album {r.value}: API error {response.status_code}")
-                elif r.input_type in (InputType.NAME, InputType.JSON_OBJECT):
-                    # Search for album by name
-                    query = f"{r.value} {r.artist}" if r.artist else r.value
-                    response = requests.get(
-                        f"{BASE_URL}/catalog/{get_storefront()}/search",
-                        headers=headers,
-                        params={"term": query, "types": "albums", "limit": 5},
-                        timeout=REQUEST_TIMEOUT,
-                    )
-                    if response.status_code == 200:
-                        albums = (
-                            response.json().get("results", {}).get("albums", {}).get("data", [])
-                        )
-                        # Find best match
-                        found_album = None
-                        for alb in albums:
-                            attrs = alb.get("attributes", {})
-                            if _loose_contains(r.value, attrs.get("name", "")):
-                                if r.artist:
-                                    if _loose_contains(r.artist, attrs.get("artistName", "")):
-                                        found_album = alb
-                                        break
-                                else:
-                                    found_album = alb
-                                    break
-                        if not found_album and albums:
-                            found_album = albums[0]
-
-                        if found_album:
-                            album_id = found_album.get("id")
-                            album_name = found_album.get("attributes", {}).get("name", r.value)
-                            # Fetch tracks
-                            track_response = requests.get(
-                                f"{BASE_URL}/catalog/{get_storefront()}/albums/{album_id}/tracks",
-                                headers=headers,
-                                params={"limit": 100},
-                                timeout=REQUEST_TIMEOUT,
-                            )
-                            if track_response.status_code == 200:
-                                album_tracks = track_response.json().get("data", [])
-                                steps.append(
-                                    f"Album '{album_name}': found {len(album_tracks)} tracks"
-                                )
-                        else:
-                            steps.append(f"Album '{r.value}': not found in catalog")
-                    else:
-                        steps.append(f"Album '{r.value}': API error {response.status_code}")
-
-                # Add album tracks to ids_list
-                for t in album_tracks:
-                    catalog_id = t.get("id")
-                    if catalog_id:
-                        ids_list.append(catalog_id)
-
-            except Exception as e:
-                steps.append(f"Album '{r.value}': {_api_error(e)}")
-    elif album and track:
-        # Album is used as disambiguation filter — pass album name through to names_list
-        for item in names_list:
-            item["album"] = album
-
-    # Apply auto_add preference once
-    if auto_add is None:
-        auto_add = get_user_preferences()["auto_add"]
-
-    # === AppleScript mode (playlist by name, only if no API ID) ===
-    if resolved.applescript_name and not resolved.api_id:
-        if not APPLESCRIPT_AVAILABLE:
-            return (
-                "Error: couldn't find that playlist over the Apple Music API "
-                "(on Windows/Linux playlists are resolved via the API, not Music.app). "
-                "Check the exact name with playlist(action='list', filter='...'), or pass "
-                "its id (p.XXX). Note: adding a whole ALBUM to a playlist isn't supported "
-                "off macOS — add by track instead."
-            )
-
-        added = []
-        added_to_library = []
-        errors = []
-
-        # Process names first (from track names or JSON objects)
-        for track_obj in names_list:
-            name = track_obj["name"]
-            track_artist = track_obj["artist"]
-            track_album = track_obj.get("album")
-
-            # Check for duplicates
-            if not allow_duplicates:
-                success, exists = asc.track_exists_in_playlist(
-                    resolved.applescript_name, name, track_artist or None
-                )
-                if not success:
-                    errors.append(_unchecked_msg(name, exists))
-                    continue
-                if exists:
-                    steps.append(f"Skipped duplicate: {name}")
-                    continue
-
-            # Add track — smart wrapper retries split forms for open-ended input
-            success, result, split_match = _smart_as_add_track_to_playlist(
-                resolved.applescript_name, name, track_artist or None, track_album or None
-            )
-            # Verify the add actually persisted. AppleScript `duplicate` can
-            # return success while iCloud Library silently rolls back the
-            # local edit on user-created (non-API) playlists. Without this
-            # check the user gets a false-positive "Added 1 track(s)" while
-            # the playlist is unchanged. _smart_as_add_track_to_playlist's
-            # split-recovery path already verifies; the primary attempt does
-            # not (deliberate latency choice — see test_first_attempt_success_does_not_verify).
-            if success and split_match is None and verify:
-                v_name, v_artist = name, track_artist or ""
-                if not _verify_track_in_playlist(resolved.applescript_name, v_name, v_artist):
-                    time.sleep(_VERIFY_DELAY_S)
-                    success, result, split_match = _smart_as_add_track_to_playlist(
-                        resolved.applescript_name,
-                        name,
-                        track_artist or None,
-                        track_album or None,
-                    )
-                    if success and not _verify_track_in_playlist(
-                        resolved.applescript_name, v_name, v_artist
-                    ):
-                        success = False
-                        result = (
-                            f"AppleScript reported success but the track did not "
-                            f"persist in '{resolved.label}' after retry. "
-                            f"Music.app silently reverted the edit server-side (an Apple "
-                            f"bug — a manual right-click add fails the same way). Quit and "
-                            f"reopen Music.app, then retry; re-adding without relaunching "
-                            f"won't stick."
-                        )
-            if success:
-                if split_match:
-                    s_name, s_artist = split_match
-                    steps.append(f"Resolved '{name}' → '{s_name}' by '{s_artist}'")
-                    added.append(f"{s_name} - {s_artist} (via Music.app)")
-                else:
-                    base = f"{name} - {track_artist}" if track_artist else name
-                    added.append(f"{base} (via Music.app)")
-            elif "Track not found" in result and auto_add:
-                # Out-of-library auto-search: prefer API, fall back to UI automation
-                search_success, search_result, search_steps = _unified_auto_search_to_playlist(
-                    name, track_artist or "", resolved.applescript_name
-                )
-                if search_steps:
-                    steps.extend(search_steps)
-                if search_success:
-                    added.append(search_result)
-                elif search_result == _THROTTLED_REASON:
-                    errors.append(_throttled_at_msg(name))
-                    ids_list = []
-                    break
-                else:
-                    errors.append(f"{name}: {search_result}")
-            elif "Track not found" in result:
-                # Library miss without auto_add — common new-user surprise.
-                # Hint at the right next step rather than just stopping at
-                # "not found" with no path forward.
-                errors.append(
-                    f"{name}: not in your library. Set auto_add=True to "
-                    "find it via the Apple Music catalog (uses API if a "
-                    "token is configured, UI automation on macOS otherwise)."
-                )
-            else:
-                errors.append(_attach_error(name, result))
-
-        # Process IDs (catalog or library IDs)
-        # NOTE: track IDs require the API to resolve catalog/library metadata
-        # before handing off to AppleScript. Without the API sign-in, fail
-        # with a specific message rather than letting the
-        # FileNotFoundError leak — same defensive class as _playlist_create
-        # et al, just with a different fix shape (we can't avoid the API
-        # entirely here, but we can tell the user exactly why their input
-        # type isn't workable on this configuration).
-        if ids_list and not capabilities.current().network:
-            errors.append(capabilities.denied_message("Adding by track ID", "api"))
-            ids_list = []  # Skip the ID loop below
-        elif ids_list and not _can_use_library_api():
-            errors.append(
-                "Track IDs require an API token on macOS (resolving the ID's "
-                "catalog metadata uses the REST API). To add by ID without a "
-                "token, pass the track by name instead. To configure an API "
-                "token, run `applemusic-mcp login` (browser sign-in, no Apple "
-                "Developer account) or `applemusic-mcp login --dev`."
-            )
-            ids_list = []
-
-        if ids_list:
-            # Look up every song and add the missing ones to the library first, so one
-            # wait for Apple's sync covers them all, then attach in the order asked.
-            to_attach: list[_CatalogSong] = []
-            for track_id in ids_list:
-                song, problem = _look_up_song(track_id)
-                if song and not song.library_id and not auto_add:
-                    problem = _not_in_library_msg(song)
-                elif song:
-                    problem = _why_not_tellable_apart(song)
-                if problem == _THROTTLED_REASON:
-                    errors.append(_throttled_at_msg(track_id))
-                    break
-                if song is None or problem:
-                    errors.append(problem)
-                    continue
-                name = song.edition.name
-
-                if not allow_duplicates:
-                    already_there, problem = _find_copies(song.edition, resolved.applescript_name)
-                    if problem:
-                        errors.append(_unchecked_msg(name, problem))
-                        continue
-                    asked_twice = any(song.is_same_song(other) for other in to_attach)
-                    if already_there or asked_twice:
-                        steps.append(f"Skipped duplicate: {name}")
-                        continue
-
-                if any(
-                    song.edition.looks_like(other.edition) or other.edition.looks_like(song.edition)
-                    for other in to_attach
-                    if not song.is_same_song(other)
-                ):
-                    errors.append(_lookalike_msg(song.edition))
-                    continue
-
-                if not song.library_id:
-                    success, msg = _add_catalog_song_to_library(song)
-                    if msg == _THROTTLED_REASON:
-                        errors.append(_throttled_at_msg(track_id))
-                        break
-                    if not success:
-                        errors.append(f"{song.label}: library add not confirmed: {msg}")
-                        continue
-                    added_to_library.append(song.label)
-                to_attach.append(song)
-
-            sync_start = time.monotonic()
-            for song in to_attach:
-                edition = song.edition
-                name = edition.name
-                if not song.library_id:
-                    _wait_for_local_sync(lambda: bool(_find_copies(edition)[0]), sync_start, steps)
-
-                copy_id, problem = _find_song_in_music_app(song)
-                if problem:
-                    errors.append(problem)
-                    continue
-                if not copy_id:
-                    errors.append(_not_in_music_app_msg(edition))
-                    continue
-                before, problem = _find_copies(edition, resolved.applescript_name)
-                if problem:
-                    errors.append(_attach_error(name, problem))
-                    continue
-
-                def is_added() -> bool:
-                    copies, _ = _find_copies(edition, resolved.applescript_name)
-                    return copies.count(copy_id) > before.count(copy_id)
-
-                # Add via AppleScript, then verify the track actually landed
-                # in the playlist. The AppleScript `duplicate` operation can
-                # silently no-op when the catalog→library sync hasn't fully
-                # propagated, leaving us with a false-positive success.
-                success, result = asc.add_track_to_playlist(
-                    resolved.applescript_name, name, track_id=copy_id
-                )
-                if not success:
-                    errors.append(_attach_error(name, result))
-                elif not verify or _stays_in_playlist(is_added):
-                    added.append(f"{song.label} (via Music.app)")
-                else:
-                    # AppleScript reported success but verify says the track
-                    # isn't in the playlist. Retry once to absorb iCloud
-                    # library sync lag, then surface the failure clearly.
-                    time.sleep(_VERIFY_DELAY_S)
-                    copies, problem = _find_copies(edition, resolved.applescript_name)
-                    if copies.count(copy_id) > before.count(copy_id):
-                        added.append(f"{song.label} (via Music.app)")
-                        continue
-                    if problem:  # it may be there already, so adding again could repeat it
-                        errors.append(
-                            f"{name}: couldn't confirm it's in the playlist ({problem}). Check "
-                            "the playlist before adding it again."
-                        )
-                        continue
-                    success2, result2 = asc.add_track_to_playlist(
-                        resolved.applescript_name, name, track_id=copy_id
-                    )
-                    if success2 and _stays_in_playlist(is_added):
-                        added.append(f"{song.label} (via Music.app)")
-                    else:
-                        errors.append(
-                            f"{name}: AppleScript reported success but the track did not "
-                            f"persist after retry — Music.app silently reverted the edit "
-                            f"server-side (an Apple bug; a manual add fails the same way). "
-                            f"Quit and reopen Music.app, then retry. "
-                            f"Detail: {result2 if not success2 else 'verify failed'}"
-                        )
-
-        # Log successful adds
-        if added:
-            audit_log.log_action(
-                "add_to_playlist",
-                {"playlist": resolved.label, "tracks": added, "method": "applescript"},
-                undo_info={"playlist_name": resolved.applescript_name, "tracks": added},
-            )
-
-        # Build result
-        footer = _format_fuzzy_match(resolved.fuzzy_match)
-        if added_to_library:
-            footer = (
-                "\n\nAdded to your library (Apple accepted the request):\n"
-                + "\n".join(f"  + {t}" for t in added_to_library)
-                + footer
-            )
-        if added and not errors:
-            return (
-                f"Added {len(added)} track(s) to '{resolved.label}':\n"
-                + "\n".join(f"  + {t}" for t in added)
-                + footer
-            )
-        elif added and errors:
-            msg = f"Added {len(added)} track(s), {len(errors)} failed:\n"
-            msg += "\n".join(f"  + {t}" for t in added)
-            msg += "\nErrors:\n" + "\n".join(f"  - {e}" for e in errors)
-            if steps:
-                msg += "\n\n" + "\n".join(steps)
-            return msg + footer
-        elif errors:
-            msg = "Errors:\n" + "\n".join(f"  - {e}" for e in errors)
-            if not auto_add:
-                msg += (
-                    "\n\n💡 Tip: Enable auto_add to automatically find and add tracks from catalog"
-                )
-            return msg + footer
-        else:
-            if steps:
-                return "\n".join(steps) + footer
-            return "No tracks added" + footer
-
-    # === API mode (playlist by ID) ===
-    track_info = {}  # Library ID -> "Title - Artist"
-    try:
-        headers = get_headers()
-        named_ids = set()  # found by name, so the duplicate check compares names too
-        for track_obj in names_list:
-            name = track_obj["name"]
-            track_album = track_obj.get("album", "")
-            try:
-                library_id, catalog_id, display = _find_track_id(
-                    name, track_obj["artist"], track_album
-                )
-            except amp_api.SearchError as e:
-                steps.append(_search_failed_msg(name, e))
-                continue
-            if library_id:
-                ids_list.append(library_id)
-                named_ids.add(library_id)
-                track_info[library_id] = display
-                steps.append(f"Found in library: {display}")
-            elif catalog_id:
-                ids_list.append(catalog_id)
-                named_ids.add(catalog_id)
-                steps.append(f"Found in catalog: {display}")
-            elif display:
-                steps.append(f"{name}: {display}")
-            elif amp_api.throttled_recently(rail=amp_api.API):
-                steps.append(
-                    f"  Warning: Stopped looking up names at {name}: it and any names after it "
-                    f"were not added to the playlist. {_THROTTLED_REASON}"
-                )
-                break
-            else:
-                wanted = f"'{name}' on '{track_album}'" if track_album else f"'{name}'"
-                steps.append(f"Could not find {wanted} in library or catalog")
-
-        if not ids_list:
-            # Check if UI fallback handled all tracks successfully
-            ui_successes = [s for s in steps if s.startswith("[UI]")]
-            if ui_successes:
-                return "\n".join(
-                    steps
-                )  # pragma: no cover  # unreachable: [UI] steps only come from AppleScript auto_add; never present in this API-mode branch
-            return "Error: No tracks to add\n" + "\n".join(steps)
-
-        # Read the playlist before writing anything: with its contents unknown, adding
-        # could stack a duplicate (#96).
-        existing = []
-        if not allow_duplicates:
-            success, existing = _get_playlist_track_names(resolved.api_id)
-            if not success:
-                msg = f"{existing}\nCouldn't read the playlist's songs, so nothing was added."
-                if existing != _SESSION_THROTTLED_MSG:
-                    msg += " To add without checking for duplicates, pass allow_duplicates=True."
-                return "\n".join([msg, *steps])
-
-        library_ids = []
-
-        # Process each ID - add to library if catalog ID
-        for track_id in ids_list:
-            if not _is_catalog_id(track_id):
-                # Already a library ID
-                library_ids.append(track_id)
-                continue
-
-            song, problem = _look_up_catalog_song(track_id)
-            if song is None:
-                if problem == _THROTTLED_REASON:
-                    steps.append(f"  Warning: {_throttled_at_msg(track_id)}")
-                    break
-                steps.append(f"  Warning: {problem}")
-                continue
-            library_id = song.library_id
-            if not library_id:
-                if not auto_add:
-                    steps.append(f"Skipped {_not_in_library_msg(song)}")
-                    continue
-                success, msg = _add_catalog_song_to_library(song)
-                if msg == _THROTTLED_REASON:
-                    steps.append(f"  Warning: {_throttled_at_msg(track_id)}")
-                    break
-                if not success:
-                    steps.append(f"  Warning: {song.label}: library add not confirmed: {msg}")
-                    continue
-                steps.append(f"Added to your library (Apple accepted the request): {song.label}")
-
-                # Poll library until track appears (up to 1s). Either answer will do:
-                # whichever of the two catches up with the add first.
-                for attempt in range(5):
-                    if attempt > 0:
-                        time.sleep(0.2)
-                    synced, problem = _look_up_catalog_song(song.catalog_id)
-                    library_id = synced.library_id if synced else ""
-                    if not library_id and problem != _THROTTLED_REASON:
-                        library_song, _, problem = _find_library_song(
-                            song.edition, lambda row: _catalog_id_of(row) == track_id
-                        )
-                        library_id = library_song.get("id", "")
-                    if library_id or problem == _THROTTLED_REASON:
-                        break
-                if problem == _THROTTLED_REASON:
-                    steps.append(f"  Warning: {_throttled_at_msg(track_id)}")
-                    break
-                if not library_id:
-                    reason = problem or f"could not find '{song.label}' in library after adding"
-                    steps.append(f"  Warning: {reason}")
-                    continue
-
-            library_ids.append(library_id)
-            if track_id in named_ids:
-                named_ids.add(library_id)
-            track_info[library_id] = song.label
-            steps.append(f"Found in library: {song.label} (ID: {library_id})")
-
-        if not library_ids:
-            return "Error: No valid library IDs to add\n" + "\n".join(steps)
-
-        if not allow_duplicates:
-            unique_ids = []
-            for lib_id in library_ids:
-                if lib_id in unique_ids:
-                    steps.append(f"Skipped duplicate: {track_info.get(lib_id, lib_id)}")
-                    continue
-                unique_ids.append(lib_id)
-            library_ids = unique_ids
-
-        # Check for duplicates
-        if existing:
-            filtered_ids = []
-            for lib_id in library_ids:
-                # Get track name for this library ID
-                data, reason = [], "no details from Apple"
-                try:
-                    response = requests.get(
-                        f"{BASE_URL}/me/library/songs/{lib_id}",
-                        headers=headers,
-                        timeout=REQUEST_TIMEOUT,
-                    )
-                    response.raise_for_status()
-                    data = response.json().get("data", [])
-                except requests.exceptions.RequestException as e:
-                    reason = _api_error(e)
-                if reason == _SESSION_THROTTLED_MSG:
-                    steps.append(f"  Warning: {_throttled_at_msg(track_info.get(lib_id, lib_id))}")
-                    break
-                if not data:
-                    steps.append(
-                        f"Not added: {track_info.get(lib_id, lib_id)}. Couldn't check it for "
-                        f"duplicates ({reason}). To add it anyway, pass allow_duplicates=True."
-                    )
-                    continue
-                attrs = data[0].get("attributes", {})
-                name = attrs.get("name", "")
-                artist_name = attrs.get("artistName", "")
-                catalog_id = _catalog_id_of(data[0])
-                if lib_id in named_ids:
-                    duplicate = bool(_find_track_in_list(existing, name, artist_name))
-                else:
-                    duplicate = any(
-                        t["id"] == lib_id or (catalog_id and t["catalog_id"] == catalog_id)
-                        for t in existing
-                    )
-                if duplicate:
-                    steps.append(f"Skipped duplicate: {name} - {artist_name}")
-                    continue
-                filtered_ids.append(lib_id)
-            library_ids = filtered_ids
-
-        if not library_ids:
-            steps.append("No new tracks to add to the playlist")
-            return "\n".join(steps)
-
-        # Add to playlist
-        track_data = [{"id": lid, "type": "library-songs"} for lid in library_ids]
-        body = {"data": track_data}
-
-        response = requests.post(
-            f"{BASE_URL}/me/library/playlists/{resolved.api_id}/tracks",
-            headers=headers,
-            json=body,
-            timeout=REQUEST_TIMEOUT,
-        )
-
-        if response.status_code == 403:
-            return (
-                "Error: Cannot edit this playlist (not API-created). Use playlist_name on macOS.\n"
-                + "\n".join(steps)
-            )
-        elif response.status_code == 500:
-            return (
-                "Error: Cannot edit this playlist (not API-created). Use playlist_name on macOS.\n"
-                + "\n".join(steps)
-            )
-        response.raise_for_status()
-
-        # Apple's reads lag its writes, so a song has to stay missing to count as dropped.
-        for attempt in range(_VERIFY_ATTEMPTS):
-            if attempt > 0:
-                time.sleep(_VERIFY_DELAY_S)
-            success, updated = _get_playlist_track_names(resolved.api_id)
-            stored = {t["id"] for t in updated} if success else set()
-            if not success or stored.issuperset(library_ids):
-                break
-        confirmed = bool(stored)
-        landed = [lid for lid in library_ids if lid in stored or not confirmed]
-        dropped = [track_info.get(lid, lid) for lid in library_ids if lid not in landed]
-        note = "" if confirmed else " (accepted by Apple but not confirmed yet)"
-        steps.append(f"Added {len(landed)} track(s) to playlist{note}")
-        if dropped:
-            steps.append(_dropped_songs_msg(dropped))
-        elif confirmed:
-            steps.append(f"Verified: playlist now has {len(updated)} tracks")
-
-        if landed:
-            added_tracks = [f"{track_info.get(lid, lid)}{note}" for lid in landed]
-            audit_log.log_action(
-                "add_to_playlist",
-                {"playlist": resolved.api_id, "tracks": added_tracks, "method": "api"},
-                undo_info={"playlist_id": resolved.api_id, "library_ids": landed},
-            )
-        return "\n".join(steps)
-
-    except requests.exceptions.RequestException as e:
-        return f"{_api_error(e)}\n" + "\n".join(steps)
-    except (FileNotFoundError, ValueError) as e:
-        return f"Error: {str(e)}\n" + "\n".join(steps)
 
 
 _SORT_HOW = (
@@ -6383,39 +6195,6 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
         return str(e)
 
 
-def _add_landed(result: str) -> bool:
-    """Conservatively decide whether a playlist-add RESULT means the track is now
-    really in the playlist. Used to gate a transactional swap's destructive remove:
-    any doubt → False (keep the old track). The add helpers already verify against
-    native AppleScript truth and emit honest failure strings; we read them strictly."""
-    # A "Found in" line is never a failure, but its album can hold a marker ("Reign of Terror").
-    low = "\n".join(
-        line for line in result.lower().splitlines() if not line.startswith("found in ")
-    )
-    fail_markers = (
-        "but not confirmed yet",
-        "could not confirm",
-        "could not find",
-        "could not look up",
-        "couldn't check it for duplicates",
-        "couldn't confirm",
-        "did not persist",
-        "error",
-        "library add not confirmed",
-        "not found",
-        "nothing added",
-        "re-run",
-        "relaunch",
-        "revert",
-        "skipped",
-        "syncing",
-        "were not added",
-    )
-    if any(m in low for m in fail_markers):
-        return False
-    return result.startswith("Added") or ("added" in low and "playlist" in low)
-
-
 def _pin_tracks_to_replace(playlist_name: Optional[str], replace: str) -> tuple[list[str], str]:
     """Persistent IDs of the tracks ``replace`` names in a Music.app playlist, one each.
     Returns (IDs, "") or ([], reason)."""
@@ -6493,14 +6272,26 @@ def _playlist_swap(
     is_pinned = new_track.input_type == InputType.CATALOG_ID or (
         APPLESCRIPT_AVAILABLE and new_track.input_type == InputType.LIBRARY_ID
     )
-    target = None
     ids_before: tuple[str, ...] = ()
-    if APPLESCRIPT_AVAILABLE:
-        # Resolved once: a second look-up can fail and settle on another playlist.
+    # The playlist is found once, since a second look-up can fail and settle on another, and
+    # the old track before the add, since the new one can have the title being replaced.
+    if not APPLESCRIPT_AVAILABLE:
+        found, fuzzy, problem = _find_web_playlist(playlist.strip())
+        if found is None:
+            return problem
+        tracks = amp_api.get_tracks(found.id)
+        if tracks is None:
+            return _unreadable_playlist_msg(playlist)
+        matches = _matching_tracks(tracks, replace)
+        if not matches:
+            problem = f"{replace!r} isn't in the playlist."
+            return f"⚠️ Swap not started, nothing was added or removed. {problem}"
+        old_id = _safe_single_match(matches, replace)[0]["relationship_id"]
+        target = ResolvedPlaylist(api_id=found.id, name=found.label, fuzzy_match=fuzzy)
+    else:
         target = _resolve_playlist(playlist)
         if target.error:
             return target.error
-        # Before the add, since the new track can have the title being replaced.
         old_ids, problem = _pin_tracks_to_replace(target.applescript_name, replace)
         if not problem and not is_pinned:
             success, rows = asc.search_playlist(target.applescript_name, new_track.value)
@@ -6510,14 +6301,18 @@ def _playlist_swap(
                 problem = f"Couldn't read the playlist: {rows}"
         if problem:
             return f"⚠️ Swap not started, nothing was added or removed. {problem}"
-        add_result = _playlist_add(
-            playlist, track, album, artist, allow_duplicates, True, auto_add, target
-        )
-    elif track and not album:
-        add_result = _playlist_add_api(playlist, track, artist, allow_duplicates, auto_add)
-    else:
-        add_result = _playlist_add(playlist, track, album, artist, allow_duplicates, True, auto_add)
-    if not _add_landed(add_result):
+    report = _playlist_add_report(
+        playlist,
+        track,
+        album,
+        artist,
+        allow_duplicates,
+        auto_add=auto_add,
+        target=target,
+        web=not APPLESCRIPT_AVAILABLE and not album,
+    )
+    add_result = _render_add(report)
+    if not report.landed:
         return (
             f"⚠️ Swap aborted — couldn't confirm '{track}' landed in '{playlist}', so "
             f"'{replace}' was NOT removed (nothing lost). Fix the add first, then retry.\n\n"
@@ -6526,15 +6321,13 @@ def _playlist_swap(
     # STRICT confirmation before the destructive remove: require the SPECIFIC new track
     # (normalized-exact name + artist), not just a substring the add path's looser verify
     # would accept — so a reverted add can't hide behind a similarly-named track and cost
-    # the old one. For one ID the add already pinned the exact edition, so trust
-    # _add_landed there. Not for a list, which it accepts when only part landed.
+    # the old one. For one ID the add already checked for the exact edition.
     if not is_pinned:
-        resolved = target or _resolve_playlist(playlist)
         if not _confirm_swap_track(
             new_track.value,
             new_track.artist,
-            applescript_name=resolved.applescript_name,
-            api_id=resolved.api_id,
+            applescript_name=target.applescript_name,
+            api_id=target.api_id,
             ids_before=ids_before,
         ):
             return (
@@ -6546,7 +6339,7 @@ def _playlist_swap(
         rm = _playlist_remove(playlist, persistent_ids=old_ids, target=target)
         removed = "✗" not in rm and not rm.startswith("Error")
     else:
-        rm = _playlist_remove_api(playlist, replace, "")
+        rm = _playlist_remove_api(playlist, replace, playlist_id=target.api_id, song_id=old_id)
         removed = not (
             rm.lower().startswith("error") or "did not" in rm.lower() or "still" in rm.lower()
         )
@@ -6642,14 +6435,13 @@ def playlist(
         # No coarse rail label here: an add can touch two rails (library vs
         # playlist) and a batch can mix per-track methods, so each sub-path
         # attributes its own method in the result instead.
-        if APPLESCRIPT_AVAILABLE:
-            return _playlist_add(playlist, track, album, artist, allow_duplicates, verify, auto_add)
-        # Off macOS: the web rail (amp-api). It now resolves Music.app-made
-        # playlists too and attempts the write; if the web token can't edit one it
-        # surfaces the real error instead of a bogus "not found."
-        if track and not album:
-            return _playlist_add_api(playlist, track, artist, allow_duplicates, auto_add)
-        return _playlist_add(playlist, track, album, artist, allow_duplicates, verify, auto_add)
+        # Off macOS: the web rail (amp-api). It resolves Music.app-made playlists too and
+        # attempts the write; if the web token can't edit one it surfaces the real error
+        # instead of a bogus "not found."
+        web = not APPLESCRIPT_AVAILABLE and bool(track) and not album
+        return _playlist_add(
+            playlist, track, album, artist, allow_duplicates, verify, auto_add, web=web
+        )
     elif action == "copy":
         return _playlist_copy(source, new_name)
     elif action == "sort":

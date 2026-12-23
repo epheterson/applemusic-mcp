@@ -19,6 +19,7 @@ import responses as responses_lib
 from applemusic_mcp import server
 from applemusic_mcp import amp_api as _amp_api_module
 
+from .adding import add_over_the_web
 from .fake_music_app import FakeMusicApp, track
 
 
@@ -427,26 +428,26 @@ class TestPlaylistAddApi:
             lambda q, n: [{"id": "1234567890", "name": "Hey Jude", "artist": "Beatles"}],
         )
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
-        result = server._playlist_add_api("p.abc123", "Hey Jude", auto_add=True)
+        result = add_over_the_web("p.abc123", "Hey Jude", auto_add=True)
         assert "Added" in result
         assert "Hey Jude" in result
 
     def test_with_library_id_track(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
-        result = server._playlist_add_api("p.abc123", "i.libsong1")
+        result = add_over_the_web("p.abc123", "i.libsong1")
         assert "Added" in result
 
     def test_name_search_not_found(self, monkeypatch):
         """Track name search returns nothing -> included in errors, but nothing added."""
         monkeypatch.setattr(server.amp_api, "search_catalog_songs", lambda q, n: [])
-        result = server._playlist_add_api("p.abc123", "NonExistentSong12345", auto_add=True)
+        result = add_over_the_web("p.abc123", "NonExistentSong12345", auto_add=True)
         assert "Error" in result
 
     def test_with_playlist_name_uses_fuzzy(self, monkeypatch):
         """Playlist given as name triggers _find_api_playlist_by_name then resolve."""
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: ("p.found1", None))
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
-        result = server._playlist_add_api("My Playlist", "i.libsong1")
+        result = add_over_the_web("My Playlist", "i.libsong1")
         assert "Added" in result
 
     def test_playlist_name_fallback_to_resolve(self, monkeypatch):
@@ -454,27 +455,27 @@ class TestPlaylistAddApi:
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.resolved")
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
-        result = server._playlist_add_api("My Playlist", "i.libsong1")
+        result = add_over_the_web("My Playlist", "i.libsong1")
         assert "Added" in result
 
     def test_playlist_not_found_at_all(self, monkeypatch):
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: None)
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "ok")
-        result = server._playlist_add_api("Ghost Playlist", "i.libsong1")
+        result = add_over_the_web("Ghost Playlist", "i.libsong1")
         assert "Error" in result
 
     def test_add_fails(self, monkeypatch):
         monkeypatch.setattr(
             server.amp_api, "add_tracks", lambda pid, items: (False, "quota exceeded")
         )
-        result = server._playlist_add_api("p.abc123", "i.libsong1")
+        result = add_over_the_web("p.abc123", "i.libsong1")
         assert "Error" in result
 
     def test_with_catalog_id_track(self, monkeypatch):
         """Catalog ID (all digits 9+) is added directly without search."""
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
-        result = server._playlist_add_api("p.abc123", "1234567890", auto_add=True)
+        result = add_over_the_web("p.abc123", "1234567890", auto_add=True)
         assert "Added" in result
 
     def test_fuzzy_match_info_in_output(self, monkeypatch):
@@ -491,7 +492,7 @@ class TestPlaylistAddApi:
         )
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: ("p.found1", fuzzy))
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
-        result = server._playlist_add_api("Rock and Roll Classics", "i.libsong1")
+        result = add_over_the_web("Rock and Roll Classics", "i.libsong1")
         assert "Added" in result
         assert "Rock & Roll Classics" in result
 
@@ -2600,7 +2601,7 @@ class TestPlaylistAddApiEdgeCases:
 
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
         monkeypatch.setattr(server.amp_api, "search_catalog_songs", mock_search)
-        result = server._playlist_add_api("p.abc123", "Hey Jude", "Beatles", auto_add=True)
+        result = add_over_the_web("p.abc123", "Hey Jude", "Beatles", auto_add=True)
         assert "Added" in result
         assert len(catalog_called) == 1
         assert "Beatles" in catalog_called[0]
@@ -2779,7 +2780,7 @@ class TestPlaylistAddApiErrorHandling:
     def test_empty_items_after_all_errors(self, monkeypatch):
         """All tracks error-out -> 'Error: nothing to add'."""
         monkeypatch.setattr(server.amp_api, "search_catalog_songs", lambda q, n: [])
-        result = server._playlist_add_api("p.abc123", "UnknownSong1, UnknownSong2", auto_add=True)
+        result = add_over_the_web("p.abc123", "UnknownSong1, UnknownSong2", auto_add=True)
         assert "Error" in result
         assert "nothing" in result.lower() or "not found" in result.lower()
 
@@ -2787,14 +2788,14 @@ class TestPlaylistAddApiErrorHandling:
         """r.error branch (line 1117): malformed JSON gives r.error."""
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
         # '[invalid' starts with '[', JSON parse fails -> r.error set
-        result = server._playlist_add_api("p.abc123", "[invalid json")
+        result = add_over_the_web("p.abc123", "[invalid json")
         assert "Error" in result
 
     def test_unsupported_id_type(self, monkeypatch):
         """Line 1134: PLAYLIST_ID as a track input -> 'unsupported id type'."""
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
         # All IDs are "unsupported" -> items is empty -> "nothing to add"
-        result = server._playlist_add_api("p.abc123", "p.abc999xyz")
+        result = add_over_the_web("p.abc123", "p.abc999xyz")
         assert "Error" in result
 
     def test_mixed_success_and_error_appended(self, monkeypatch):
@@ -2803,7 +2804,7 @@ class TestPlaylistAddApiErrorHandling:
         monkeypatch.setattr(server.amp_api, "search_catalog_songs", lambda q, n: [])
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
         # "1234567890" is catalog ID (added), "MissingTrack" not found -> errors
-        result = server._playlist_add_api("p.abc123", "1234567890, MissingTrack", auto_add=True)
+        result = add_over_the_web("p.abc123", "1234567890, MissingTrack", auto_add=True)
         assert "Added" in result
         assert "not found" in result.lower() or "MissingTrack" in result
 
@@ -3337,7 +3338,7 @@ class TestPlaylistAddApiMode:
     def test_api_mode_no_library_ids(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
-        """API mode: all catalog IDs fail to appear in library -> 'No valid library IDs'."""
+        """API mode: all catalog IDs fail to appear in library -> says so."""
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         # Add to library (201/202 ok)
@@ -3367,7 +3368,8 @@ class TestPlaylistAddApiMode:
             json={"data": []},
         )
         result = server._playlist_add("p.dest", "1234567890", auto_add=True)
-        assert "No valid library IDs" in result
+        assert "could not find 'Song A - Artist A' in library after adding" in result
+        assert "Added 1 track" not in result
 
     @responses_lib.activate
     def test_api_mode_catalog_track_found_in_library(
@@ -3418,7 +3420,7 @@ class TestPlaylistAddApiMode:
         result = server._playlist_add(
             "p.dest", "1234567890", allow_duplicates=True, verify=False, auto_add=True
         )
-        assert "Found in library" in result and "Song A" in result
+        assert "Added 1 track(s)" in result and "+ Song A - Artist A" in result
 
 
 # ---------------------------------------------------------------------------
@@ -4883,7 +4885,8 @@ class TestPlaylistAddApiModeBranches:
             json={"data": []},
         )
         result = server._playlist_add("p.dest", "Song A", auto_add=True)
-        assert "No valid library IDs" in result
+        assert "could not find 'Song A - Artist' in library after adding" in result
+        assert "Added 1 track" not in result
 
     @responses_lib.activate
     def test_api_mode_duplicate_check_skips(
@@ -6076,7 +6079,7 @@ class TestPlaylistAddThrottled:
             return []
 
         monkeypatch.setattr(server.amp_api, "search_catalog_songs", throttled_search)
-        result = server._playlist_add_api("p.abc123", "Hey Jude", "Beatles", auto_add=True)
+        result = add_over_the_web("p.abc123", "Hey Jude", "Beatles", auto_add=True)
         assert "not found in catalog" not in result
         assert "429" in result
         assert "--dev" in result
@@ -6094,14 +6097,14 @@ class TestPlaylistAddThrottled:
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
         monkeypatch.setattr(server.amp_api, "search_catalog_songs", throttled_search)
         tracks = json.dumps([f"Track {i}" for i in range(10)])
-        server._playlist_add_api("p.abc123", tracks, "", auto_add=True)
+        add_over_the_web("p.abc123", tracks, "", auto_add=True)
         assert len(calls) == 1
 
     def test_genuine_miss_still_says_not_found(self, monkeypatch):
         """No 429 seen → an empty search really does mean no such song."""
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
         monkeypatch.setattr(server.amp_api, "search_catalog_songs", lambda q, n: [])
-        result = server._playlist_add_api("p.abc123", "Zzzz Nonexistent", "", auto_add=True)
+        result = add_over_the_web("p.abc123", "Zzzz Nonexistent", "", auto_add=True)
         assert "not found in catalog" in result
 
 
@@ -6415,7 +6418,7 @@ class TestPickResolvedSong:
             "add_tracks",
             lambda pid, items: (added.extend(items), (True, "ok"))[1],
         )
-        result = server._playlist_add_api("p.1", "Yesterday", "", auto_add=False)
+        result = add_over_the_web("p.1", "Yesterday", "", auto_add=False)
         assert "The Byrds" not in result
         assert added == ["3"]  # Yesterday - The Beatles, not the first row
 
@@ -6508,8 +6511,11 @@ class TestDryRunFidelity:
     )
     def test_song_listed_twice_is_added_once(self, track, auto_add, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
-        owned = types.SimpleNamespace(library_id="i.a")
-        monkeypatch.setattr(server, "_look_up_catalog_song", lambda cid: (owned, ""))
+        monkeypatch.setattr(
+            server,
+            "_look_up_catalog_song",
+            lambda cid: (server._CatalogSong(cid, server._Edition("Yesterday"), "i.a"), ""),
+        )
         song = {"name": "Yesterday", "artistName": "The Beatles"}
         self._preview_stub(
             monkeypatch,
@@ -6527,8 +6533,11 @@ class TestDryRunFidelity:
 
     def test_skips_a_catalog_id_whose_library_copy_is_in_the_playlist(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
-        owned = types.SimpleNamespace(library_id="i.a")
-        monkeypatch.setattr(server, "_look_up_catalog_song", lambda cid: (owned, ""))
+        monkeypatch.setattr(
+            server,
+            "_look_up_catalog_song",
+            lambda cid: (server._CatalogSong(cid, server._Edition("Yesterday"), "i.a"), ""),
+        )
         other_edition = {"relationship_id": "i.a", "catalog_id": "1110000002", "name": "Yesterday"}
         self._preview_stub(monkeypatch, existing=[other_edition])
         result = server.playlist(
@@ -6622,7 +6631,7 @@ class TestAddReportsWhatLanded:
             return [{"catalog_id": "1111111111", "name": "A", "artist": "X"}]  # only one landed
 
         monkeypatch.setattr(server.amp_api, "get_tracks", get_tracks)
-        result = server._playlist_add_api("p.1", "1111111111,2222222222", "", auto_add=True)
+        result = add_over_the_web("p.1", "1111111111,2222222222", "", auto_add=True)
         assert "Added 1 track(s)" in result
         assert "were NOT added" in result
         assert "2222222222" in result
@@ -6644,7 +6653,7 @@ class TestAddReportsWhatLanded:
             )
 
         monkeypatch.setattr(server.amp_api, "get_tracks", get_tracks)
-        result = server._playlist_add_api("p.1", "1111111111,2222222222", "", auto_add=True)
+        result = add_over_the_web("p.1", "1111111111,2222222222", "", auto_add=True)
         assert "Added 2 track(s)" in result
         assert "NOT added" not in result
 
@@ -6653,7 +6662,7 @@ class TestAddReportsWhatLanded:
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda n, **k: "p.1")
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
         monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: [])
-        result = server._playlist_add_api("p.1", "1111111111,2222222222", "", auto_add=True)
+        result = add_over_the_web("p.1", "1111111111,2222222222", "", auto_add=True)
         assert "Added 2 track(s)" in result
         assert "NOT added" not in result
 
@@ -6668,7 +6677,7 @@ class TestAddReportsWhatLanded:
         )
         monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: None)
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "ok")
-        result = server._playlist_add_api("p.1", "1111111111", "", auto_add=True)
+        result = add_over_the_web("p.1", "1111111111", "", auto_add=True)
         assert "Couldn't read" in result
         assert "allow_duplicates=True" in result
 
@@ -6676,7 +6685,7 @@ class TestAddReportsWhatLanded:
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda n, **k: "p.1")
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
         monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: None)
-        result = server._playlist_add_api(
+        result = add_over_the_web(
             "p.1", "1111111111", "", auto_add=True, allow_duplicates=True
         )
         assert "Added 1 track(s)" in result
@@ -6694,7 +6703,7 @@ class TestAddReportsWhatLanded:
             ("throttled", server._SESSION_THROTTLED_MSG),
         ):
             monkeypatch.setattr(server.amp_api, "session_status", lambda s=status: s)
-            result = server._playlist_add_api("p.1", "1111111111", "", auto_add=True)
+            result = add_over_the_web("p.1", "1111111111", "", auto_add=True)
             assert result == msg
 
     def test_failed_reread_after_add_says_it_could_not_confirm(self, monkeypatch):
@@ -6702,7 +6711,7 @@ class TestAddReportsWhatLanded:
         monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, "ok"))
         reads = iter([[], None])  # pre-add contents, then a failed re-read
         monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: next(reads))
-        result = server._playlist_add_api("p.1", "1111111111", "", auto_add=True)
+        result = add_over_the_web("p.1", "1111111111", "", auto_add=True)
         assert "Added 1 track(s)" in result
         assert "couldn't confirm" in result.lower()
 
@@ -7037,7 +7046,7 @@ class TestLibrarySearchByTitle:
         reads = iter([[], [{"catalog_id": "123", "name": "Hey Jude"}]])
         monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: next(reads))
 
-        result = server._playlist_add_api("p.1", "Hey Jude", "The Beatles", auto_add=False)
+        result = add_over_the_web("p.1", "Hey Jude", "The Beatles", auto_add=False)
 
         assert sent == ["123"]
         assert "Added 1 track(s)" in result and "NOT added" not in result
@@ -7055,7 +7064,7 @@ class TestLibrarySearchByTitle:
         )
         monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: [])
 
-        server._playlist_add_api("p.1", "Hey Jude", "The Beatles", auto_add=False)
+        add_over_the_web("p.1", "Hey Jude", "The Beatles", auto_add=False)
 
         assert sent == [("i.lib1", "library-songs")]
 
@@ -7066,7 +7075,7 @@ class TestLibrarySearchByTitle:
             server.amp_api, "add_tracks", lambda *a: pytest.fail("wrong artist must not be added")
         )
 
-        result = server._playlist_add_api("p.1", "Hey Jude", "Wilson Pickett", auto_add=False)
+        result = add_over_the_web("p.1", "Hey Jude", "Wilson Pickett", auto_add=False)
 
         assert "not in your library" in result
 

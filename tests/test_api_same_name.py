@@ -7,6 +7,8 @@ import pytest
 
 from applemusic_mcp import server
 
+from .adding import add_over_the_web
+
 
 @pytest.fixture
 def two_mixes(monkeypatch):
@@ -36,7 +38,7 @@ def test_unique_name_still_resolves(two_mixes):
 def test_api_add_refuses(two_mixes, monkeypatch):
     post = MagicMock()
     monkeypatch.setattr(server.requests, "post", post)
-    out = server._playlist_add_api("Mix", track="Song")
+    out = add_over_the_web("Mix", track="Song")
     assert "p.AAA" in out and "p.BBB" in out
     post.assert_not_called()
 
