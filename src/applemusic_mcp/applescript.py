@@ -4400,8 +4400,8 @@ _TYPE_LINE_SEPS = (" · ", " · ")
 
 def _parse_search_card(index: int, label: str, identifier: str) -> dict:
     """Split a macOS 27 card label, "Name, Type · Artist" (or "Name, Artist")."""
-    before, _, artist = label.partition("·")
-    name, _, kind = before.strip().rpartition(", ")
+    song = re.match(r"(.*), ([^,·]+)\s·\s(.*)", label)
+    name, kind, artist = song.groups() if song else (*label.rpartition(", ")[::2], "")
     return {
         "name": name or kind,
         "type": kind if name else "",
@@ -5032,6 +5032,9 @@ def ui_play_result_by_query(query: str) -> tuple[bool, str]:
             break
     if target is None:
         target = results[0]
+        if target.get("id"):
+            ui_clear_search()
+            return False, f"No song found for '{query}'"
 
     ok, msg = _play_search_card(target) if target.get("id") else ui_play_result(target["name"])
     ui_clear_search()

@@ -36,6 +36,7 @@ def test_search_cards_are_split_into_name_type_and_artist():
             "2|||Queen, Artist||||||3296287",
             f"3|||September, Song{SEP}Earth, Wind & Fire||||||111",
             f"4|||Me, Myself & I, Song{SEP}De La Soul||||||222",
+            f"5|||Live · Loud, Song{SEP}Band||||||333",
         ]
     )
     assert asc._parse_top_results(raw) == [
@@ -61,6 +62,7 @@ def test_search_cards_are_split_into_name_type_and_artist():
             "index": 4,
             "id": "222",
         },
+        {"name": "Live · Loud", "type": "Song", "artist": "Band", "index": 5, "id": "333"},
     ]
 
 
@@ -113,6 +115,15 @@ def test_a_search_card_is_pressed_by_its_id(monkeypatch):
     monkeypatch.setattr(asc, "_check_playing", lambda: True)
     assert asc.ui_play_result_by_query("S A") == (True, "Playing: S")
     assert "TopSearchLockup[id=123," in seen[0]
+
+
+def test_an_artist_or_album_card_is_not_played_as_a_song(monkeypatch):
+    monkeypatch.setattr(
+        asc, "ui_search_catalog", lambda q: (True, [{**SONG, "type": "Artist"}], "")
+    )
+    monkeypatch.setattr(asc, "ui_clear_search", lambda: None)
+    monkeypatch.setattr(asc, "run_applescript", lambda *_: pytest.fail("pressed the card"))
+    assert asc.ui_play_result_by_query("S") == (False, "No song found for 'S'")
 
 
 def test_a_card_that_opens_the_album_plays_the_song_from_there(monkeypatch):

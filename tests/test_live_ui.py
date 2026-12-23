@@ -157,14 +157,17 @@ def test_native_play_album_clicks_play_button():
 
 def test_native_shuffle_album():
     """Shuffle an album from its header button."""
-    shuffled = asc.run_applescript('tell application "Music" to get shuffle enabled')[1].strip()
+    read, shuffled = asc.run_applescript('tell application "Music" to get shuffle enabled')
+    assert read, f"couldn't read shuffle: {shuffled}"
+    asc.run_applescript('tell application "Music" to set shuffle enabled to false')
     try:
         ok, msg = asc.open_catalog_and_play(_album_url(_probe()["url"]), shuffle=True, timeout=20)
         assert ok, f"album shuffle reported failure: {msg}"
         assert _wait_playing(), f"player did not reach 'playing' (msg: {msg})"
+        ok, now = asc.run_applescript('tell application "Music" to get shuffle enabled')
+        assert ok and now.strip() == "true", "the album played without shuffling"
     finally:
-        if shuffled in ("true", "false"):
-            asc.run_applescript(f'tell application "Music" to set shuffle enabled to {shuffled}')
+        asc.run_applescript(f'tell application "Music" to set shuffle enabled to {shuffled}')
 
 
 def test_native_play_specific_track_double_clicks_row():
