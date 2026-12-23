@@ -3015,12 +3015,13 @@ class _CatalogSong:
 
 
 def _find_library_song(
-    edition: _Edition, is_requested: Callable[[dict], bool]
+    edition: _Edition, is_requested: Callable[[dict], bool], first_page_only: bool = False
 ) -> tuple[dict, bool, str]:
     """Search the library by title for the requested song.
 
     Returns (library song or {}, whether another one looks like it, error).
-    Reading stops at the page with the requested song: the same title ranks alongside it."""
+    Reading stops at the page with the requested song: the same title ranks alongside it.
+    ``first_page_only`` is for a song that may not be owned, which is on no page."""
     page_size = 25
     offset = 0
     others: list[_Edition] = []
@@ -3052,7 +3053,7 @@ def _find_library_song(
                 requested = row
             else:
                 others.append(_Edition.from_attributes(row.get("attributes", {})))
-        if requested or not page.get("next"):
+        if requested or first_page_only or not page.get("next"):
             if requested:  # the library shows the user's own tags, as Music.app does
                 edition = _Edition.from_attributes(requested.get("attributes", {}))
             return requested, any(edition.looks_like(other) for other in others), ""
@@ -3119,6 +3120,7 @@ def _why_not_tellable_apart(song: _CatalogSong) -> str:
         song.edition,
         lambda row: row.get("id") == song.library_id
         or bool(song.catalog_id and _catalog_id_of(row) == song.catalog_id),
+        first_page_only=True,
     )
     if problem:
         return problem
@@ -5482,8 +5484,9 @@ def _playlist_add_report(
     )
     report.notes[:0] = notes
     report.fuzzy = fuzzy
-    failed = report.texts(_FAILED)
-    if failed and not auto_add and not report.texts(_ADDED) and "auto_add" not in "".join(failed):
+    failed = "".join(report.texts(_FAILED))
+    could_help = not auto_add and any(not r.error for r in wanted)
+    if failed and could_help and "auto_add" not in failed and not report.texts(_ADDED):
         report.notes.append(
             "💡 Tip: Enable auto_add to automatically find and add tracks from catalog"
         )
@@ -5558,6 +5561,11 @@ def _playlist_add_preview(
     heading = f"=== DRY RUN for {dest!r} — nothing was added ==="
     if replace and APPLESCRIPT_AVAILABLE:
         _, problem = _pin_tracks_to_replace(resolved.applescript_name, replace)
+        if problem:
+            return f"{heading}\n\nWould not start the swap. {problem}"
+    elif replace and resolved.api_id:
+        tracks = amp_api.get_tracks(resolved.api_id)
+        problem = _find_song_to_replace(tracks, replace)[1] if tracks is not None else ""
         if problem:
             return f"{heading}\n\nWould not start the swap. {problem}"
 
@@ -6250,6 +6258,21 @@ def _pin_tracks_to_replace(playlist_name: Optional[str], replace: str) -> tuple[
     return list(dict.fromkeys(pinned)), ""
 
 
+def _find_song_to_replace(tracks: list[dict], replace: str) -> tuple[str, str]:
+    """The library ID of the one song ``replace`` names in a playlist read over the web API.
+    Returns (ID, "") or ("", reason)."""
+    matches = _matching_tracks(tracks, replace)
+    title = replace.strip().casefold()
+    matches = [t for t in matches if t["name"].strip().casefold() == title] or matches
+    ids = {t["relationship_id"] for t in matches}
+    if len(ids) == 1:
+        return ids.pop(), ""
+    if not ids:
+        return "", f"{replace!r} isn't in the playlist."
+    found = "; ".join(f"{t['name']} - {t['artist']}" for t in matches[:5])
+    return "", f"{len(ids)} songs in the playlist match {replace!r}: {found}."
+
+
 def _playlist_swap(
     playlist: str,
     track: str,
@@ -6282,11 +6305,9 @@ def _playlist_swap(
         tracks = amp_api.get_tracks(found.id)
         if tracks is None:
             return _unreadable_playlist_msg(playlist)
-        matches = _matching_tracks(tracks, replace)
-        if not matches:
-            problem = f"{replace!r} isn't in the playlist."
+        old_id, problem = _find_song_to_replace(tracks, replace)
+        if problem:
             return f"⚠️ Swap not started, nothing was added or removed. {problem}"
-        old_id = _safe_single_match(matches, replace)[0]["relationship_id"]
         target = ResolvedPlaylist(api_id=found.id, name=found.label, fuzzy_match=fuzzy)
     else:
         target = _resolve_playlist(playlist)
@@ -6312,7 +6333,11 @@ def _playlist_swap(
         web=not APPLESCRIPT_AVAILABLE and not album,
     )
     add_result = _render_add(report)
-    if not report.landed:
+    landed = report.landed
+    if landed and not APPLESCRIPT_AVAILABLE:
+        # A copy that was there before looks the same as one just added, so count them.
+        landed = len(amp_api.get_tracks(target.api_id) or []) > len(tracks)
+    if not landed:
         return (
             f"⚠️ Swap aborted — couldn't confirm '{track}' landed in '{playlist}', so "
             f"'{replace}' was NOT removed (nothing lost). Fix the add first, then retry.\n\n"

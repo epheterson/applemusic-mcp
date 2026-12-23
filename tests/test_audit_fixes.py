@@ -427,10 +427,13 @@ def test_offmac_swap_aborts_when_confirm_fails(track, monkeypatch):
 
 
 def test_offmac_swap_removes_old_after_confirm(monkeypatch):
-    _WebPlaylistStore(monkeypatch, ("i.old", "1", "Old Song", "Somebody"))
-    monkeypatch.setattr(
-        server, "_playlist_add_report", lambda *a, **k: report(("added", "Coltrane"))
-    )
+    store = _WebPlaylistStore(monkeypatch, ("i.old", "1", "Old Song", "Somebody"))
+
+    def add(*args, **kwargs):
+        store._add("p.1", ["2"])
+        return report(("added", "Coltrane"))
+
+    monkeypatch.setattr(server, "_playlist_add_report", add)
     monkeypatch.setattr(server, "_confirm_swap_track", lambda *a, **k: True)
     removed = []
     monkeypatch.setattr(server, "_playlist_remove_api", lambda p, t, **k: removed.append(t) or "rm")
@@ -488,13 +491,55 @@ def test_offmac_swap_never_removes_the_song_it_just_added(new, old, replace, mon
     assert [r["relationship_id"] for r in store.rows] == ["i.1440650428"]
 
 
-def test_offmac_swap_changes_nothing_when_the_old_song_is_not_there(monkeypatch):
-    store = _WebPlaylistStore(monkeypatch, ("i.old", "1", "Africa", "Toto"))
+@pytest.mark.parametrize(
+    "in_playlist, replace",
+    [
+        ([("Africa", "Toto")], "Hurt"),
+        ([("Love Story", "Taylor Swift"), ("Love Me Do", "The Beatles")], "Love"),
+        ([("Hurt", "Nine Inch Nails"), ("Hurt", "Leona Lewis")], "Hurt"),
+    ],
+    ids=["missing", "part-of-two-titles", "two-artists"],
+)
+def test_offmac_swap_changes_nothing_when_the_old_song_is_unclear(
+    in_playlist, replace, monkeypatch
+):
+    rows = [(f"i.{n}", str(n), *song) for n, song in enumerate(in_playlist)]
+    store = _WebPlaylistStore(monkeypatch, *rows)
+    swap = {"action": "add", "playlist": "Mix", "track": "1440650428", "replace": replace}
+    monkeypatch.setattr(
+        server,
+        "_resolve_playlist",
+        lambda p: server.ResolvedPlaylist(raw_input=p, api_id="p.1", applescript_name=p),
+    )
+    assert "Would not start the swap" in server.playlist(**swap, auto_add=True, dry_run=True)
+    assert "Swap not started" in server.playlist(**swap, auto_add=True)
+    assert [(r["name"], r["artist"]) for r in store.rows] == in_playlist
+
+
+def test_offmac_swap_takes_the_exact_title_over_a_longer_one(monkeypatch):
+    rows = [("i.0", "0", "Hurt (Live)", "Leona Lewis"), ("i.1", "1", "Hurt", "Nine Inch Nails")]
+    store = _WebPlaylistStore(monkeypatch, *rows)
     out = server.playlist(
         action="add", playlist="Mix", track="1440650428", replace="Hurt", auto_add=True
     )
-    assert "Swap not started" in out
-    assert [r["name"] for r in store.rows] == ["Africa"]
+    assert "Swapped" in out
+    assert [r["relationship_id"] for r in store.rows] == ["i.0", "i.1440650428"]
+
+
+def test_offmac_swap_keeps_a_song_swapped_for_itself(monkeypatch):
+    """Apple can accept a second copy without storing one; the first must not pass for it."""
+    store = _WebPlaylistStore(monkeypatch, ("i.old", "1440650428", "Hurt", "Johnny Cash"))
+    monkeypatch.setattr(server.amp_api, "add_tracks", lambda pid, items: (True, ""))
+    out = server.playlist(
+        action="add",
+        playlist="Mix",
+        track="1440650428",
+        replace="Hurt",
+        auto_add=True,
+        allow_duplicates=True,
+    )
+    assert "Swap aborted" in out
+    assert [r["relationship_id"] for r in store.rows] == ["i.old"]
 
 
 def test_confirm_swap_track_requires_exact_name(monkeypatch):

@@ -5006,6 +5006,29 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert music.playlist == already_there
         assert self._writes(rig) == []
 
+    def test_checking_for_lookalikes_reads_one_page(self, rig):
+        """A song that isn't owned is on no page, so reading on would page to the end."""
+        rig.http.replace(
+            "GET",
+            f"{server.BASE_URL}/catalog/us/songs/1095574708",
+            json={
+                "data": [{"attributes": self.EDITION, "relationships": {"library": {"data": []}}}]
+            },
+        )
+        other = {"id": "i.x", "attributes": {"name": "Gymnopédie No. 1 (Live)"}}
+        pages = [{"data": [other], "next": "/more"}, {"data": [other]}]
+        for page in pages:
+            url = f"{server.BASE_URL}/me/library/search"
+            rig.http.get(url, json={"results": {"library-songs": page}})
+        FakeMusicApp([], syncing=[self.IN_MUSIC_APP]).install(rig.monkeypatch, rig.asc)
+
+        server.playlist(
+            action="add", playlist="Test", track="1095574708", auto_add=True, dry_run=True
+        )
+
+        searches = [c for c in rig.http.calls if "/me/library/search" in c.request.url]
+        assert len(searches) == 1
+
     def test_a_lookalike_the_library_search_misses_is_still_refused(self, rig):
         self._apple_says_owned(rig)
         rig.http.get(f"{server.BASE_URL}/me/library/search", json={"results": {}})

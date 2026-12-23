@@ -21,6 +21,7 @@ Adding songs to a playlist is now one piece of code instead of four, so every wa
 
 ### Changed
 
+- **Another version of a song** you already have in the playlist is now added when you give its ID, instead of being skipped as a duplicate. By name it's still skipped.
 - **Clean and explicit versions** that look the same in the Music app can't be told apart by ID there, so that add is refused; use the name instead.
 
 ## [0.24.2] - 2026-12-22
