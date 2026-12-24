@@ -1685,8 +1685,8 @@ def test_open_catalog_and_play(monkeypatch):
     monkeypatch.setattr(asc, "open_catalog_song", lambda url: (True, "opened"))
     monkeypatch.setattr(asc.time, "time", lambda: 0.0)
 
-    # auto-started
-    monkeypatch.setattr(asc, "_check_playing", lambda: True)
+    # auto-started: nothing playing before, playing once the page opened
+    monkeypatch.setattr(asc, "_check_playing", Seq([False], default=True))
     ok, msg = asc.open_catalog_and_play("https://music.apple.com/album/x")
     assert ok is True and "auto-started" in msg
 

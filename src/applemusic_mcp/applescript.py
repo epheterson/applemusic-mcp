@@ -698,7 +698,10 @@ def update_cloud_library(min_interval: float = _CLOUD_NUDGE_MIN_INTERVAL) -> tup
     -- (e.g. Sync Library disabled) — otherwise we'd steal focus and not give it back.
     if priorApp is not "" and priorApp is not "Music" then
         try
-            tell application "System Events" to tell process priorApp to set frontmost to true
+            tell application "System Events"
+                -- Not if the user has already switched to something else.
+                if frontmost of process "Music" then set frontmost of process priorApp to true
+            end tell
         end try
     end if
     if clickErr is not "" then
@@ -3188,7 +3191,7 @@ end tell"""
     )
 
 
-def _post_mouse(events: str, timeout: float = 10) -> bool:
+def _post_mouse(events: str) -> bool:
     """Post CoreGraphics mouse events (JXA) if Music is in front.
 
     Real mouse events trigger what AppleScript's ``click`` can't: hover effects,
@@ -3212,7 +3215,7 @@ return "ok";
                 ["osascript", "-l", "JavaScript", "-e", script],
                 capture_output=True,
                 text=True,
-                timeout=timeout,
+                timeout=10,
             )
             return result.returncode == 0, result.stdout or ""
         except Exception:
@@ -3281,20 +3284,18 @@ def _hover_with_nudge(cx: float, cy: float) -> bool:
 
 def _jxa_scroll_down(x: float, y: float, amount: int = 10) -> bool:
     """Move the mouse to a position and scroll down there, to bring off-screen
-    track rows into view."""
-    return _post_mouse(
-        f"""var p = $.CGPointMake({x}, {y});
-var m = $.CGEventCreateMouseEvent($(), $.kCGEventMouseMoved, p, 0);
-$.CGEventPost($.kCGHIDEventTap, m);
-delay(0.3);
-for (var i = 0; i < {amount}; i++) {{
-    var s = $.CGEventCreateScrollWheelEvent($(), 0, 1, -3);
-    $.CGEventPost($.kCGHIDEventTap, s);
-    delay(0.1);
-}}
-delay(0.5);""",
-        timeout=15,
-    )
+    track rows into view. Each step is its own script so each one checks that
+    Music is still in front."""
+    if not _jxa_mouse_move(x, y):
+        return False
+    time.sleep(0.3)
+    for _ in range(amount):
+        if not _post_mouse("""var s = $.CGEventCreateScrollWheelEvent($(), 0, 1, -3);
+$.CGEventPost($.kCGHIDEventTap, s);
+delay(0.05);"""):
+            return False
+    time.sleep(0.5)
+    return True
 
 
 def _find_highlighted_track_position() -> Optional[tuple[float, float, str]]:
@@ -3617,21 +3618,22 @@ def open_catalog_and_play(
     # old song would pass for the new one.
     was_playing = _check_playing()
     if was_playing:
-        pause()
+        paused, why = pause()
+        if not paused:
+            return False, f"Opened the page in Music but couldn't pause the current song: {why}"
 
     # Adaptive polling: check frequently, attempt playback as soon as page loads
     # Initial wait for Music.app to start loading content
     time.sleep(2)
     deadline = time.time() + timeout
     attempt = 0
-    lost_focus = ""
+    gave_up = ""
 
     while time.time() < deadline:
         # Check if Music already started playing on its own
         if _check_playing():
             return True, "Playing (auto-started after opening URL)"
 
-        lost_focus = ""
         try:
             if has_track_param:
                 ok, msg = _play_specific_track(track_name)
@@ -3640,7 +3642,8 @@ def open_catalog_and_play(
             if ok:
                 return True, msg
         except FocusLost as lost:
-            lost_focus = str(lost)
+            gave_up = f"Opened the page in Music but couldn't play it. {lost}"
+            break
 
         # Wait before retrying — longer gaps on early attempts (content loading),
         # shorter gaps on later attempts (UI may just need another try)
@@ -3650,8 +3653,8 @@ def open_catalog_and_play(
 
     if was_playing:
         play()
-    if lost_focus:
-        return False, f"Opened the page in Music but couldn't play it. {lost_focus}"
+    if gave_up:
+        return False, gave_up
 
     # Opened the page but couldn't start playback within the window. Report
     # failure (not success) so callers can fall back instead of claiming a play
@@ -5003,8 +5006,7 @@ def ui_search_catalog(query: str) -> tuple[bool, list[dict], str]:
                 continue
             ok, raw = _wait_for_top_results()
         except FocusLost as lost:
-            last_err = str(lost)
-            continue
+            return False, [], str(lost)
         if not ok:
             last_err = raw
             continue

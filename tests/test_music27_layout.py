@@ -182,6 +182,13 @@ def test_a_song_already_playing_is_not_mistaken_for_the_album(monkeypatch):
     assert log == ["pause"]
 
 
+def test_a_song_that_will_not_pause_is_not_reported_as_the_album(monkeypatch):
+    _page_with_music_playing(monkeypatch, (True, "Playing the album"))
+    monkeypatch.setattr(asc, "pause", lambda: (False, "no"))
+    ok, why = asc.open_catalog_and_play("https://music.apple.com/us/album/x/1")
+    assert ok is False and "pause" in why
+
+
 def test_the_song_that_was_playing_comes_back_if_the_album_will_not_play(monkeypatch):
     log = _page_with_music_playing(monkeypatch, (False, "no button"))
     assert asc.open_catalog_and_play("https://music.apple.com/us/album/x/1")[0] is False

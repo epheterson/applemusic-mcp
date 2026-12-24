@@ -46,7 +46,8 @@ def music(monkeypatch):
 
     def osascript(cmd, **_):
         script = cmd[-1]
-        assert "frontmostApplication" in script
+        guard = '!== "com.apple.Music") return "MUSIC_NOT_FRONTMOST"'
+        assert -1 < script.find(guard) < script.index("CGEventPost(")
         if in_front():
             state.sent.append(script)
         out = "ok" if in_front() else "MUSIC_NOT_FRONTMOST"
@@ -68,7 +69,7 @@ MOUSE = [
 @pytest.mark.parametrize("act", MOUSE)
 def test_the_mouse_waits_for_music_to_be_back_in_front(music, act):
     assert act(10, 20) is True
-    assert music.refocused == 1 and len(music.sent) == 1
+    assert music.refocused == 1 and music.sent
 
 
 @pytest.mark.parametrize("act", MOUSE)
@@ -77,6 +78,13 @@ def test_the_mouse_is_not_used_on_another_app(music, act):
     with pytest.raises(asc.FocusLost):
         act(10, 20)
     assert music.refocused == 1 and music.sent == []
+
+
+def test_scrolling_checks_before_every_step(music):
+    music.needs = 0
+    asc._jxa_scroll_down(1, 2, amount=4)
+    wheel = [s.count("CGEventCreateScrollWheelEvent") for s in music.sent]
+    assert wheel == [0, 1, 1, 1, 1] and not any("for (" in s for s in music.sent)
 
 
 def test_a_search_is_typed_again_once_music_is_back(music):
@@ -88,7 +96,7 @@ def test_a_search_that_keeps_losing_focus_says_so(music):
     music.needs = 99
     ok, results, why = asc.ui_search_catalog("Creep")
     assert (ok, results) == (False, []) and "another app" in why.lower()
-    assert music.sent == []
+    assert music.sent == [] and music.refocused == 1
 
 
 def test_search_play_that_loses_focus_says_so(monkeypatch):
@@ -109,9 +117,10 @@ def _open_page(monkeypatch, plays):
     monkeypatch.setattr(asc, "_check_playing", lambda: False)
     clock = iter(range(0, 1000, 5))
     monkeypatch.setattr(asc.time, "time", lambda: next(clock))
-    left = list(plays)
+    left, tries = list(plays), []
 
     def play(*_):
+        tries.append(1)
         result = left.pop(0) if len(left) > 1 else left[0]
         if isinstance(result, Exception):
             raise result
@@ -119,21 +128,16 @@ def _open_page(monkeypatch, plays):
 
     monkeypatch.setattr(asc, "_play_specific_track", play)
     monkeypatch.setattr(asc, "_click_play_or_shuffle", play)
-
-
-@pytest.mark.parametrize("query", ["", "?i=2"])
-def test_a_page_is_played_on_the_next_try(monkeypatch, query):
-    _open_page(monkeypatch, [asc.FocusLost(), (True, "Playing")])
-    url = "https://music.apple.com/us/album/x/1" + query
-    assert asc.open_catalog_and_play(url, track_name="T") == (True, "Playing")
+    return tries
 
 
 @pytest.mark.parametrize("query", ["", "?i=2"])
 def test_a_page_that_keeps_losing_focus_does_not_blame_accessibility(monkeypatch, query):
-    _open_page(monkeypatch, [asc.FocusLost()])
+    tries = _open_page(monkeypatch, [asc.FocusLost()])
     url = "https://music.apple.com/us/album/x/1" + query
     ok, why = asc.open_catalog_and_play(url, track_name="T")
     assert ok is False and "another app" in why.lower() and "Accessibility" not in why
+    assert len(tries) == 1, "kept pulling the user back to Music"
 
 
 def test_a_locked_screen_is_not_called_another_app(monkeypatch):
