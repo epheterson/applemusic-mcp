@@ -5,8 +5,8 @@ attaches the edition asked for. Runs with ``make preflight-ui`` (``TEST_UI=1``).
 needs no screen clicks, so a locked screen is fine. Volume is set to 0 and checked
 before anything plays.
 
-The song it adds is removed by its exact library ID, and the test skips if that song is
-already owned, so it can't remove one of the user's own.
+The song it adds is removed by its exact library ID, and only a song that isn't owned is
+used, so it can't remove one of the user's own. The test fails if the song is left behind.
 """
 
 import os
@@ -22,8 +22,9 @@ pytestmark = [pytest.mark.ui_live]
 # Read at import, before conftest's fixtures replace them for the mocked suite.
 _REAL_HARVEST = auth.harvest_developer_token
 _REAL_WAITS = {n: getattr(server, n) for n in ("_VERIFY_DELAY_S", "_ROLLBACK_SETTLE_S")}
-# "Freight Train", Elizabeth Cotten: an 8 digit ID, sold on more than one album.
-_NEW_SONG = "85122616"
+# Elizabeth Cotten, each sold on more than one album: "Freight Train", with an 8 digit ID,
+# and "Shake Sugaree" for when that one is owned.
+_NEW_SONGS = ("85122616", "151051485")
 
 
 def _tell(line: str) -> str:
@@ -72,10 +73,34 @@ def _owned_song() -> server._CatalogSong:
     pytest.skip("no owned song that is still in the catalog")
 
 
+def _new_song() -> server._CatalogSong:
+    problem = ""
+    for song_id in _NEW_SONGS:
+        song, problem = server._look_up_catalog_song(song_id)
+        if song and not song.library_id:
+            return song
+    pytest.skip(problem or "every probe song is already in the library")
+
+
+def _remove_from_library(catalog_id: str) -> bool:
+    """Remove the song this test added, and see it stay gone: Apple can take a moment to
+    list a new song, and can accept a removal without doing it. Never raises."""
+    clear = 0
+    for _ in range(20):
+        song, problem = server._look_up_catalog_song(catalog_id)
+        if song and song.library_id:
+            clear = 0
+            print("removing the added song:", amp_api.remove_from_library(song.library_id))
+        elif not problem:
+            clear += 1
+            if clear == 5:
+                return True
+        time.sleep(2)
+    return False
+
+
 def test_add_by_id_syncs_in_order_and_plays(muted):
-    new, problem = server._look_up_catalog_song(_NEW_SONG)
-    if not new or new.library_id:
-        pytest.skip(problem or "the probe song is already in the library")
+    new = _new_song()
     owned = _owned_song()
     playlist = f"_UI_TEST_ADD_BY_ID_{time.time_ns()}"
     ok, playlist_id = asc.create_playlist(playlist)
@@ -83,7 +108,7 @@ def test_add_by_id_syncs_in_order_and_plays(muted):
     try:
         started = time.monotonic()
         result = server.playlist(
-            action="add", playlist=playlist, track=f"{_NEW_SONG},{owned.catalog_id}", auto_add=True
+            action="add", playlist=playlist, track=f"{new.catalog_id},{owned.catalog_id}", auto_add=True
         )
         print(f"\nadd took {time.monotonic() - started:.1f}s\n{result}")
         assert "Added 2 track(s)" in result
@@ -101,11 +126,5 @@ def test_add_by_id_syncs_in_order_and_plays(muted):
         # Nothing here may raise, or the added song would be left behind.
         asc.run_applescript('tell application "Music" to stop')
         asc.delete_playlist_by_id(playlist_id)
-        # Apple can take a moment to list a song that was just added.
-        for _ in range(10):
-            added = server._look_up_catalog_song(_NEW_SONG)[0]
-            if added and added.library_id:
-                ok, msg = amp_api.remove_from_library(added.library_id)
-                print("removed the added song:", ok, msg)
-                break
-            time.sleep(2)
+        gone = _remove_from_library(new.catalog_id)
+    assert gone, f"{new.label} is still in the library: delete it in the Music app"
