@@ -154,3 +154,35 @@ def test_the_new_scripts_compile(monkeypatch, tmp_path):
             text=True,
         )
         assert done.returncode == 0, done.stderr
+
+
+def _page_with_music_playing(monkeypatch, started):
+    """An album page opened while another song plays; pressing Play returns ``started``."""
+    state = {"playing": True, "log": []}
+
+    def set_playing(value, name):
+        state["playing"] = value
+        state["log"].append(name)
+        return True, ""
+
+    monkeypatch.setattr(asc, "open_catalog_song", lambda url: (True, "Opened"))
+    monkeypatch.setattr(asc, "_check_playing", lambda: state["playing"])
+    monkeypatch.setattr(asc, "pause", lambda: set_playing(False, "pause"))
+    monkeypatch.setattr(asc, "play", lambda: set_playing(True, "resume"))
+    monkeypatch.setattr(asc, "_click_play_or_shuffle", lambda s: started)
+    clock = iter(range(0, 1000, 5))
+    monkeypatch.setattr(asc.time, "time", lambda: next(clock))
+    return state["log"]
+
+
+def test_a_song_already_playing_is_not_mistaken_for_the_album(monkeypatch):
+    log = _page_with_music_playing(monkeypatch, (True, "Playing the album"))
+    url = "https://music.apple.com/us/album/x/1"
+    assert asc.open_catalog_and_play(url) == (True, "Playing the album")
+    assert log == ["pause"]
+
+
+def test_the_song_that_was_playing_comes_back_if_the_album_will_not_play(monkeypatch):
+    log = _page_with_music_playing(monkeypatch, (False, "no button"))
+    assert asc.open_catalog_and_play("https://music.apple.com/us/album/x/1")[0] is False
+    assert log == ["pause", "resume"]

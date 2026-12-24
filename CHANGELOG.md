@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Switching apps while Music is being controlled** no longer sends the clicks and keystrokes to the app you switched to. Music is brought back once, and if that doesn't hold, the error says so.
+- **Playing a link while another song plays** no longer reports success without playing it. The other song is paused, and resumes if the link can't be played.
+
 ## [0.25.0] - 2026-12-23
 
 Adding songs to a playlist is now one piece of code instead of four, so every way of adding follows the same rules and `dry_run` runs the same steps, stopped before anything is written. (By name on macOS the Music app still picks the song, so a preview can differ there.) Thanks to [@brzzdev](https://github.com/brzzdev), whose reports, fixes and tests this is built from.
