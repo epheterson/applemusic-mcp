@@ -5044,6 +5044,41 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert f"{flag} in the playlist: Gymnopédie No. 1 (Live)" in result
         assert "(ID i.a)" in result
 
+    @pytest.mark.parametrize("allow_duplicates, copies", [(False, 1), (True, 2)])
+    def test_an_id_listed_twice_is_one_song_once_apple_knows_its_library_copy(
+        self, allow_duplicates, copies, rig
+    ):
+        """The library add between the two look-ups gives the second one a library ID."""
+        url = f"{server.BASE_URL}/catalog/us/songs/1095574708"
+        rig.http.remove("GET", url)
+        for owned in ([], [{"id": "i.new", "attributes": self.EDITION}]):
+            song = {"attributes": self.EDITION, "relationships": {"library": {"data": owned}}}
+            rig.http.get(url, json={"data": [song]})
+        rig.http.get(f"{server.BASE_URL}/me/library/search", json={"results": {}})
+        music = FakeMusicApp([], syncing=[self.IN_MUSIC_APP]).install(rig.monkeypatch, rig.asc)
+        # Not on this Mac until the write, so only the look-ups can tell.
+        waiting = music.syncing
+        music.syncing = []
+        wait = server._wait_for_local_sync
+
+        def sync(*args):
+            music.library = list(waiting)
+            return wait(*args)
+
+        rig.monkeypatch.setattr(server, "_wait_for_local_sync", sync)
+
+        result = server.playlist(
+            action="add",
+            playlist="Test",
+            track="1095574708,1095574708",
+            auto_add=True,
+            allow_duplicates=allow_duplicates,
+        )
+
+        assert "told apart" not in result
+        assert f"Added {copies} track(s)" in result
+        assert music.playlist == [self.IN_MUSIC_APP] * copies
+
     def test_checking_for_lookalikes_reads_one_page(self, rig):
         """A song that isn't owned is on no page, so reading on would page to the end."""
         rig.http.replace(
@@ -5375,7 +5410,7 @@ class TestCatalogIdAddRespectsAutoAdd:
     )
     def test_off_macos_add_is_in_the_audit_log(self, track, reread, logged, rig):
         rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
-        reads = iter([[], reread])
+        reads = iter([[], *[reread] * server._VERIFY_ATTEMPTS])
         rig.monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: next(reads))
 
         server.playlist(action="add", playlist="p.test", track=track, auto_add=True)

@@ -3014,7 +3014,10 @@ class _CatalogSong:
         return f"{name} - {artist}" if artist else name
 
     def is_same_song(self, other: "_CatalogSong") -> bool:
-        return (self.library_id or self.catalog_id) == (other.library_id or other.catalog_id)
+        # Either ID: a song just added to the library gains a library ID between look-ups.
+        return bool(
+            {self.library_id, self.catalog_id} & {other.library_id, other.catalog_id} - {""}
+        )
 
 
 def _find_library_song(
@@ -4887,10 +4890,19 @@ class _WebPlaylist:
             report.error = self._why_refused(msg)
             return
         # Apple answers 2xx and SILENTLY DROPS songs it won't accept, so read it back (#42).
-        reread = amp_api.get_tracks(self.id)
+        # Its reads lag its writes, so a song has to stay missing to count as dropped (#118).
+        wanted = {item[0] if isinstance(item, tuple) else item for item in items}
+        for attempt in range(_VERIFY_ATTEMPTS):
+            if attempt > 0:
+                time.sleep(_VERIFY_DELAY_S)
+            reread = amp_api.get_tracks(self.id)
+            stored = {
+                str(t.get(k)) for t in reread or [] for k in ("catalog_id", "relationship_id")
+            }
+            if reread is None or stored.issuperset(wanted):
+                break
         if reread is None:
             report.notes.append("(Couldn't confirm what landed: re-reading the playlist failed.)")
-        stored = {str(t.get(k)) for t in reread or [] for k in ("catalog_id", "relationship_id")}
         if not allow_duplicates:
             _flag_similar(songs, self._with_ids(reread or []), report, self.id)
         for song, item in zip(songs, items):

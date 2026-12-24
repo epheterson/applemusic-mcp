@@ -13,7 +13,7 @@ Adding songs to a playlist is now one piece of code instead of four, so every wa
 
 - **The song you asked for:** an ID adds that exact version ([#95](https://github.com/epheterson/applemusic-mcp/issues/95)), `album` picks the version ([#113](https://github.com/epheterson/applemusic-mcp/issues/113)), and `auto_add` won't take another artist's song ([#119](https://github.com/epheterson/applemusic-mcp/issues/119)).
 - **Duplicates** are compared by artist too, and a song listed twice is added once ([#105](https://github.com/epheterson/applemusic-mcp/issues/105), [#115](https://github.com/epheterson/applemusic-mcp/issues/115)).
-- **Songs Apple drops** are reported instead of counted as added ([#103](https://github.com/epheterson/applemusic-mcp/issues/103), [#118](https://github.com/epheterson/applemusic-mcp/issues/118)).
+- **Songs Apple drops** are reported instead of counted as added, and one it only lists late isn't called dropped ([#103](https://github.com/epheterson/applemusic-mcp/issues/103), [#118](https://github.com/epheterson/applemusic-mcp/issues/118)).
 - **A failed search** says so instead of "not found" ([#114](https://github.com/epheterson/applemusic-mcp/issues/114)).
 - **Removing by ID:** `playlist(action="remove")` takes a library ID off macOS, and a `p.` playlist ID on macOS.
 - **Names listed beside an ID** are added too ([#108](https://github.com/epheterson/applemusic-mcp/issues/108)).

@@ -546,6 +546,25 @@ def test_offmac_swap_keeps_a_song_swapped_for_itself(monkeypatch):
     assert [r["relationship_id"] for r in store.rows] == ["i.old"]
 
 
+@pytest.mark.parametrize("reads_behind, landed", [(1, True), (99, False)], ids=["late", "dropped"])
+def test_offmac_add_waits_for_a_song_apple_lists_late(reads_behind, landed, monkeypatch):
+    """#118: one early read called a song that landed "NOT added"."""
+    store = _WebPlaylistStore(monkeypatch, ("i.old", "1", "Africa", "Toto"))
+    before = list(store.rows)
+    reads = []
+
+    def get_tracks(pid):
+        if len(store.rows) == len(before):
+            return before
+        reads.append(1)
+        return before if len(reads) <= reads_behind else store.rows
+
+    monkeypatch.setattr(server.amp_api, "get_tracks", get_tracks)
+    out = server.playlist(action="add", playlist="Mix", track="1440650428", auto_add=True)
+    assert ("Added 1 track(s)" in out) is landed
+    assert ("NOT added" in out) is not landed
+
+
 OTHER_VERSION = "a similar song was already in the playlist: Hurt (Live) - Johnny Cash (ID i.old)"
 
 
