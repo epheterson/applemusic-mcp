@@ -6,12 +6,12 @@
     "url": "https://github.com/epheterson/applemusic-mcp",
     "source": "github"
   },
-  "version": "0.24.2",
+  "version": "0.25.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "applemusic-mcp",
-      "version": "0.24.2",
+      "version": "0.25.0",
       "transport": {
         "type": "stdio"
       },
