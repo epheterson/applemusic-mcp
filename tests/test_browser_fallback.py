@@ -53,3 +53,20 @@ def test_music_carries_on_when_the_web_player_fails_too(players, play):
     players["web"] = "Error: not signed in"
     play()
     assert players["music"] is True
+
+
+@pytest.mark.parametrize("play", PLAY, ids=["song", "link"])
+def test_the_web_player_does_not_start_over_music_that_will_not_pause(players, monkeypatch, play):
+    monkeypatch.setattr(server.asc, "pause", lambda: (False, "no"))
+    assert "Playing in Safari" not in play()
+    assert "music_during_web" not in players
+
+
+def test_music_carries_on_when_the_web_player_crashes(players, monkeypatch):
+    def crash(*_, **__):
+        raise ValueError("Invalid IPv6 URL")
+
+    monkeypatch.setattr(server, "_browser_play", crash)
+    with pytest.raises(ValueError):
+        PLAY[1]()
+    assert players["music"] is True

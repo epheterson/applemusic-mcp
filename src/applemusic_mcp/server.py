@@ -11193,11 +11193,14 @@ def _browser_play_instead(url: str, shuffle: bool = False) -> str:
     """Play a link in the web player after Music couldn't. Music is paused first so
     the two don't play at once, and carries on if the web player fails too."""
     was_playing = asc._music_running() and asc._check_playing()  # don't launch it to ask
-    if was_playing:
-        asc.pause()
-    msg = _browser_play(_web_player(_playback_engine("web")), url=url, shuffle=shuffle)
-    if was_playing and msg.startswith("Error"):
-        asc.play()
+    if was_playing and not asc.pause()[0]:
+        return "Error: couldn't pause Music to play this in the web player"
+    msg = "Error"
+    try:
+        msg = _browser_play(_web_player(_playback_engine("web")), url=url, shuffle=shuffle)
+    finally:
+        if was_playing and msg.startswith("Error"):
+            asc.play()
     return msg
 
 

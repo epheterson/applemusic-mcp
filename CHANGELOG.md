@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Switching apps while Music is being controlled** no longer sends the clicks and keystrokes to the app you switched to. Music is brought back once; if you switch away again, it stops and says so.
+- **Switching apps while Music is being controlled** no longer sends the clicks and keystrokes to the app you switched to. Each step brings Music back once; if another app is still in front, it stops and says so.
 - **Playing a link while another song plays** no longer reports success without playing it. The other song is paused, and resumes if the link can't be played. If the web player takes over, Music stays paused so the two don't overlap.
 
 ## [0.25.0] - 2026-12-23
