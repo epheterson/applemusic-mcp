@@ -19,6 +19,8 @@ from urllib3.exceptions import MaxRetryError
 
 from applemusic_mcp import server
 
+from .adding import add_over_the_web
+
 # ---------------------------------------------------------------------------
 # Token helper
 # ---------------------------------------------------------------------------
@@ -1279,15 +1281,15 @@ class TestSearchLibrarySongs:
         assert result[0]["id"] == "i.lib1"
 
     @responses.activate
-    def test_returns_empty_on_error(self, mock_config_dir, mock_developer_token, mock_user_token):
+    def test_raises_on_error(self, mock_config_dir, mock_developer_token, mock_user_token):
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         responses.add(
             responses.GET,
             "https://api.music.apple.com/v1/me/library/search",
             status=500,
         )
-        result = server._search_library_songs("anything")
-        assert result == []
+        with pytest.raises(server.amp_api.SearchError, match="status 500"):
+            server._search_library_songs("anything")
 
 
 # ---------------------------------------------------------------------------
@@ -1842,7 +1844,7 @@ class TestAutoSearchAndAddToPlaylist:
         )
         monkeypatch.setattr(server.asc, "update_cloud_library", lambda: (True, "ok"))
         # the catalog track is "synced locally" so the poll breaks and we attach
-        monkeypatch.setattr(server.asc, "find_library_track", lambda n, a, alb="": (True, f"{n}|||{a}"))
+        monkeypatch.setattr(server.asc, "find_library_track", lambda n, a: (True, f"{n}|||{a}"))
         # the web rail must NOT be called for a user-made playlist
         monkeypatch.setattr(
             server.amp_api,
@@ -2377,9 +2379,8 @@ class TestSearchExceptionPaths:
     """server.py:1803-1804, 1830-1831, 1913-1914 — except branches hit when get_headers raises."""
 
     def test_search_catalog_songs_exception(self, mock_config_dir):
-        # No tokens → get_headers() raises → except Exception caught at 1803-1804
-        result = server._search_catalog_songs("test")
-        assert result == []
+        with pytest.raises(server.amp_api.SearchError, match="token not found"):
+            server._search_catalog_songs("test")
 
     def test_search_catalog_albums_exception(self, mock_config_dir):
         # No tokens → get_headers() raises → except Exception caught at 1830-1831
@@ -2387,9 +2388,8 @@ class TestSearchExceptionPaths:
         assert result == []
 
     def test_search_library_songs_exception(self, mock_config_dir):
-        # No tokens → get_headers() raises → except Exception caught at 1913-1914
-        result = server._search_library_songs("test")
-        assert result == []
+        with pytest.raises(server.amp_api.SearchError, match="token not found"):
+            server._search_library_songs("test")
 
 
 class TestFindTrackIdContinue:
@@ -3043,7 +3043,7 @@ class TestCatalogResolveIsrc:
         monkeypatch.setattr(
             server.amp_api, "add_tracks", lambda pid, items: (added.extend(items), (True, "ok"))[1]
         )
-        result = server._playlist_add_api("p.abc123", catalog_id, "", auto_add=True)
+        result = add_over_the_web("p.abc123", catalog_id, "", auto_add=True)
         assert "Added" in result
         assert added == [catalog_id]
 
@@ -3333,7 +3333,7 @@ class TestThrottleHonesty:
             lambda q, n: [{"id": "1", "name": "Some Song", "artist": "A"}],
         )
         server.amp_api.note_status(429, server.amp_api.WEB)
-        result = server._playlist_add_api("p.abc123", "Some Song", "", auto_add=True)
+        result = add_over_the_web("p.abc123", "Some Song", "", auto_add=True)
         assert "Can't tell whether your session expired" in result
         assert "created in Music.app" not in result
 
@@ -3348,7 +3348,7 @@ class TestThrottleHonesty:
             lambda q, n: [{"id": "1", "name": "Some Song", "artist": "A"}],
         )
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "ok")
-        result = server._playlist_add_api("p.abc123", "Some Song", "", auto_add=True)
+        result = add_over_the_web("p.abc123", "Some Song", "", auto_add=True)
         assert "created in Music.app" in result
 
     def test_titles_sent_to_resolve_isrc_point_at_match(self):

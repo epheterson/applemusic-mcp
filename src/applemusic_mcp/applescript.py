@@ -2114,12 +2114,76 @@ def track_exists_in_playlist(
     return True, False  # NOT_FOUND
 
 
+_FOUND_TRACK_FIELDS = ("id", "name", "artist", "album", "disc", "track", "milliseconds")
+
+
+def find_tracks(
+    track_name: str = "",
+    artist: str = "",
+    playlist_name: Optional[str] = None,
+    track_id: Optional[str] = None,
+) -> tuple[bool, Any]:
+    """Every track whose title and artist contain these, in a playlist or the library.
+
+    Args:
+        track_name: Track name to look for (partial match)
+        artist: Artist to look for (partial match); empty matches any
+        playlist_name: Playlist to look in; None looks in the library
+        track_id: Optional persistent ID (exact match, overrides name/artist)
+
+    Returns:
+        (True, rows), each {id, name, artist, album, disc, track, milliseconds}
+        with the persistent ID as id and 0 for an unset number, or (False, error).
+    """
+    if playlist_name is None:
+        find_playlist = "        set targetPlaylist to library playlist 1"
+    else:
+        find_playlist = _find_playlist_applescript(_escape_for_applescript(playlist_name))
+    track_filter = _track_filter_clause(track_name, artist, track_id)
+    if track_filter is None:
+        return False, "Must provide track_name or track_id"
+    script = f"""
+    tell application "Music"
+{find_playlist}
+        set us to (character id 31)
+        set rows to {{}}
+        repeat with t in (every track of targetPlaylist {track_filter})
+            try
+                set ms to ((duration of t) * 1000) as integer
+            on error
+                set ms to 0
+            end try
+            set who to (persistent ID of t) & us & (name of t) & us & (artist of t)
+            set what to (album of t) & us & (disc number of t) & us & (track number of t)
+            set end of rows to who & us & what & us & ms
+        end repeat
+        set AppleScript's text item delimiters to (character id 30)
+        return rows as text
+    end tell
+    """
+    success, output = run_applescript(script)
+    if not success:
+        return False, output
+    if output.startswith("ERROR:"):
+        return False, output[6:]
+    rows = []
+    for line in filter(None, output.split("\x1e")):
+        fields = line.split("\x1f")
+        if len(fields) != len(_FOUND_TRACK_FIELDS):
+            return False, f"Unexpected reply from Music.app: {line[:80]}"
+        row: dict[str, Any] = dict(zip(_FOUND_TRACK_FIELDS, fields))
+        for number in ("disc", "track", "milliseconds"):
+            row[number] = int(row[number])
+        rows.append(row)
+    return True, rows
+
+
 def add_track_to_playlist(
     playlist_name: str,
     track_name: str,
     artist: Optional[str] = None,
     album: Optional[str] = None,
-    exact: bool = False,
+    track_id: Optional[str] = None,
 ) -> tuple[bool, str]:
     """Add a track from library to a playlist.
 
@@ -2128,7 +2192,7 @@ def add_track_to_playlist(
         track_name: Name of the track to add (partial match supported)
         artist: Optional artist name to disambiguate (prefers exact match, falls back to contains)
         album: Optional album name to disambiguate (partial match supported)
-        exact: Match the whole title and album, so "Story" can't pick "Story (Reprise)"
+        track_id: Optional persistent ID (exact match, overrides name/artist/album)
 
     Returns:
         Tuple of (success, message or error)
@@ -2138,23 +2202,25 @@ def add_track_to_playlist(
 
     # Primary query uses `artist is` (exact); fallback (when artist is given)
     # relaxes to `artist contains` so partial matches still resolve.
-    name_clause = f'name is "{safe_track}"' if exact else _name_contains_clause(track_name)
-    album_op = "is" if exact else "contains"
+    name_clause = _name_contains_clause(track_name)
     conditions = [name_clause]
     if artist:
         safe_artist = _escape_for_applescript(artist)
         conditions.append(f'artist is "{safe_artist}"')
     if album:
         safe_album = _escape_for_applescript(album)
-        conditions.append(f'album {album_op} "{safe_album}"')
+        conditions.append(f'album contains "{safe_album}"')
 
     track_query = f'first track of library playlist 1 whose {" and ".join(conditions)}'
+    if track_id:
+        by_id = _track_filter_clause(track_id=track_id)
+        track_query = f"first track of library playlist 1 {by_id}"
 
     fallback_query = None
-    if artist:
+    if artist and not track_id:
         fallback_conditions = [name_clause, f'artist contains "{safe_artist}"']
         if album:
-            fallback_conditions.append(f'album {album_op} "{safe_album}"')
+            fallback_conditions.append(f'album contains "{safe_album}"')
         fallback_query = (
             f'first track of library playlist 1 whose {" and ".join(fallback_conditions)}'
         )
@@ -2493,8 +2559,8 @@ def play_playlist(playlist_name: str, shuffle: bool = False) -> tuple[bool, str]
     return success, output
 
 
-def find_library_track(name: str, artist: str = "", album: str = "") -> tuple[bool, str]:
-    """Direct lookup of a library track by name (+ optional artist, album), via the
+def find_library_track(name: str, artist: str = "") -> tuple[bool, str]:
+    """Direct lookup of a library track by name (+ optional artist), via the
     Music object model.
 
     Unlike :func:`search_library` (which runs Music's native ``search`` command
@@ -2502,18 +2568,12 @@ def find_library_track(name: str, artist: str = "", album: str = "") -> tuple[bo
     query, so it finds a track the instant it lands in the library — without
     waiting for the index to update after a UI add. Used to verify add-to-library
     succeeded. Apostrophe/quote-robust via :func:`_name_contains_clause`.
-    With ``album`` it looks for that one edition: whole title and album.
 
     Returns (True, "name|||artist") on a match, else (False, "").
     """
     if not name.strip():
         return False, ""
     cond = _name_contains_clause(name)
-    if album:
-        cond = (
-            f'name is "{_escape_for_applescript(name)}" '
-            f'and album is "{_escape_for_applescript(album)}"'
-        )
     if artist:
         cond = f'{cond} and artist contains "{_escape_for_applescript(artist)}"'
     ok, out = run_applescript(

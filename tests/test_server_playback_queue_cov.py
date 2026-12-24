@@ -17,7 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 import responses
 
-from applemusic_mcp import server
+from applemusic_mcp import safari_player, server
 from applemusic_mcp.server import InputType, ResolvedInput, ResolvedPlaylist
 
 
@@ -28,6 +28,11 @@ def _reset_active_playback():
     server._active_playback_engine = ""
     yield
     server._active_playback_engine = ""
+
+
+@pytest.fixture(autouse=True)
+def _no_safari_tabs(monkeypatch):
+    monkeypatch.setattr(safari_player, "music_tab_count", lambda: 0)
 
 
 # ---------------------------------------------------------------------------
@@ -1839,7 +1844,7 @@ class TestPlaylistRemove:
         assert "failed" in out.lower() or "Bad input" in out
 
     def test_remove_by_persistent_id(self, monkeypatch):
-        """Lines 7702-7708: PERSISTENT_ID type - verify skipped (name=None)."""
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(
             server,
             "_resolve_playlist",
@@ -1857,6 +1862,7 @@ class TestPlaylistRemove:
             "remove_track_from_playlist",
             lambda pl, track_name=None, artist=None, track_id=None: (True, "Removed"),
         )
+        monkeypatch.setattr(server.asc, "find_tracks", lambda **k: (True, []))
         out = server._playlist_remove(playlist="Rock", track="ABC123DEF456", verify=True)
         assert "removed" in out.lower()
 

@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Adding songs to a playlist is now one piece of code instead of four, so every way of adding follows the same rules and `dry_run` runs the same steps, stopped before anything is written. (By name on macOS the Music app still picks the song, so a preview can differ there.) Thanks to [@brzzdev](https://github.com/brzzdev), whose reports, fixes and tests this is built from.
+
+### Fixed
+
+- **The song you asked for:** an ID adds that exact version ([#95](https://github.com/epheterson/applemusic-mcp/issues/95)), `album` picks the version ([#113](https://github.com/epheterson/applemusic-mcp/issues/113)), and `auto_add` won't take another artist's song ([#119](https://github.com/epheterson/applemusic-mcp/issues/119)).
+- **Duplicates** are compared by artist too, and a song listed twice is added once ([#105](https://github.com/epheterson/applemusic-mcp/issues/105), [#115](https://github.com/epheterson/applemusic-mcp/issues/115)).
+- **Songs Apple drops** are reported instead of counted as added, and one it only lists late isn't called dropped ([#103](https://github.com/epheterson/applemusic-mcp/issues/103), [#118](https://github.com/epheterson/applemusic-mcp/issues/118)).
+- **A failed search** says so instead of "not found" ([#114](https://github.com/epheterson/applemusic-mcp/issues/114)).
+- **Removing by ID:** `playlist(action="remove")` takes a library ID off macOS, and a `p.` playlist ID on macOS.
+- **Names listed beside an ID** are added too ([#108](https://github.com/epheterson/applemusic-mcp/issues/108)).
+- **`dry_run`** previews library IDs ([#120](https://github.com/epheterson/applemusic-mcp/issues/120)).
+- **Swapping a song** finds the old one before adding, so it can't remove the song it just added, and changes nothing if the old one isn't there or is unclear.
+
+### Changed
+
+- **Another version of a song** you already have in the playlist is now added when you give its ID, instead of being skipped as a duplicate. The result names both and how to remove one. By name it's still skipped.
+- **Clean and explicit versions** that look the same in the Music app can't be told apart by ID there, so that add is refused; use the name instead.
+
 ## [0.24.2] - 2026-12-22
 
 Adding songs by ID no longer touches your library unless you allow it. Thanks to [@brzzdev](https://github.com/brzzdev) for finding these and for [#99](https://github.com/epheterson/applemusic-mcp/pull/99), [#100](https://github.com/epheterson/applemusic-mcp/pull/100), [#101](https://github.com/epheterson/applemusic-mcp/pull/101) and [#107](https://github.com/epheterson/applemusic-mcp/pull/107).

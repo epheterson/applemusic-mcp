@@ -16,6 +16,7 @@ import types
 import pytest
 
 from applemusic_mcp import applescript as asc
+from applemusic_mcp import safari
 from tests import conftest
 
 # Keep a handle to the real implementation so its own logic can still be tested
@@ -47,6 +48,28 @@ def test_debris_sweep_touches_music_only_for_a_live_gate(monkeypatch, gate, swee
     conftest._sweep_test_debris()
 
     assert bool(scripts) is sweeps
+
+
+def _applescript_is_refused():
+    try:
+        safari.run_applescript("return 1")
+    except pytest.fail.Exception:
+        return True
+    return False
+
+
+@pytest.fixture(scope="module")
+def refused_outside_a_test():
+    return _applescript_is_refused()
+
+
+def test_a_mocked_test_cannot_run_applescript():
+    assert _applescript_is_refused()
+
+
+@pytest.mark.skipif(conftest.live_gate_set(), reason="a live gate allows AppleScript here")
+def test_class_and_module_hooks_cannot_run_applescript(refused_outside_a_test):
+    assert refused_outside_a_test
 
 
 # ---------------------------------------------------------------------------
@@ -1199,6 +1222,31 @@ def test_add_track_to_playlist(monkeypatch):
     # ERROR
     setrun(monkeypatch, const(True, "ERROR:Track not found: T"))
     assert asc.add_track_to_playlist("PL", "T") == (False, "Track not found: T")
+
+
+def test_find_tracks_reads_a_recorded_reply(monkeypatch):
+    reply = (
+        "CB42D7AAF48B3099\x1fSong\x1fVM Artist\x1fAlbum\x1f1\x1f1\x1f5067\x1e"
+        "CF81C5B7CB016E1A\x1fSong (Live)\x1fVM Artist\x1fAlbum\x1f1\x1f1\x1f9064"
+    )
+    setrun(monkeypatch, const(True, reply))
+    ok, rows = asc.find_tracks("Song", "VM Artist", "PL")
+    assert ok
+    assert [(r["id"], r["name"], r["milliseconds"]) for r in rows] == [
+        ("CB42D7AAF48B3099", "Song", 5067),
+        ("CF81C5B7CB016E1A", "Song (Live)", 9064),
+    ]
+    setrun(monkeypatch, const(True, ""))
+    assert asc.find_tracks("Song") == (True, [])
+    setrun(monkeypatch, const(True, "ERROR:Playlist not found"))
+    assert asc.find_tracks("Song", playlist_name="PL") == (False, "Playlist not found")
+
+
+def test_add_track_by_id_never_falls_back_to_the_name(monkeypatch):
+    r = setrun(monkeypatch, Recorder(True, "Added"))
+    asc.add_track_to_playlist("PL", "Song", artist="A", track_id="CB42D7AAF48B3099")
+    assert 'persistent ID is "CB42D7AAF48B3099"' in r.calls[-1]
+    assert "name contains \"Song\"" not in r.calls[-1]
 
 
 def test_remove_track_from_playlist(monkeypatch):

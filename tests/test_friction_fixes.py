@@ -9,12 +9,15 @@ import responses
 
 from applemusic_mcp import applescript, safari_player, server
 
+from .fake_music_app import track
+
 STORY = {"name": "Story", "artistName": "Ann", "albumName": "Right Album"}
 OTHER = {"name": "Other", "artistName": "Bob", "albumName": "B Sides"}
 
 
-def _song(sid, attrs, library_id=""):
-    data = [{"id": library_id, "type": "library-songs"}] if library_id else []
+def _song(sid, attrs, library_id="", library_attrs=None):
+    copy = {"id": library_id, "type": "library-songs", "attributes": library_attrs or attrs}
+    data = [copy] if library_id else []
     return {"id": sid, "attributes": attrs, "relationships": {"library": {"data": data}}}
 
 
@@ -37,17 +40,14 @@ class TestAddByIdWaitsForSync:
         local = {"Story": [("Right Album", 8.0)], "Other": [("B Sides", 0.0)]}
         attached = []
 
-        def find(name, artist="", album=""):
-            hit = any(clock.now >= at and album in ("", alb) for alb, at in local.get(name, []))
-            return hit, name if hit else ""
+        def find(name, artist="", playlist=None):
+            in_library = [(name, alb) for alb, at in local.get(name, []) if clock.now >= at]
+            albums = [alb for n, alb in (attached if playlist else in_library) if n == name]
+            return True, [track(name, artist, alb) | {"id": f"{name}|{alb}"} for alb in albums]
 
-        def add(playlist, name, artist=None, album=None, exact=False):
-            for alb, at in local.get(name, []):
-                same = album == alb if exact else (album or "") in alb
-                if clock.now >= at and same:
-                    attached.append((name, alb))
-                    return True, f"Added {name} ({alb}) by {artist} to {playlist}"
-            return False, f"Track not found: {name}"
+        def add(playlist, name, track_id):
+            attached.append(tuple(track_id.split("|")))
+            return True, f"Added {name}"
 
         asc = MagicMock()
         asc.get_playlist_names.return_value = (True, ["Test"])
@@ -55,7 +55,7 @@ class TestAddByIdWaitsForSync:
             True,
             any(n == name for name, _ in attached),
         )
-        asc.find_library_track.side_effect = find
+        asc.find_tracks.side_effect = find
         asc.add_track_to_playlist.side_effect = add
         asc.update_cloud_library.return_value = (True, "")
         monkeypatch.setattr(server, "asc", asc)
@@ -65,6 +65,7 @@ class TestAddByIdWaitsForSync:
             http.get(f"{songs}/1110000001", json={"data": [_song("1110000001", STORY)]})
             http.get(f"{songs}/2220000001", json={"data": [_song("2220000001", OTHER, "i.2220000001")]})
             http.get(re.compile(r"https://[^/]+/v1/me/library/playlists"), json={"data": []})
+            http.get(f"{server.BASE_URL}/me/library/search", json={"results": {}})
             http.post(f"{server.BASE_URL}/me/library", status=202)
             yield types.SimpleNamespace(local=local, attached=attached, clock=clock, http=http)
 
@@ -89,9 +90,13 @@ class TestAddByIdWaitsForSync:
     @pytest.mark.parametrize("track", ["1110000001", "Story"])
     def test_a_failed_duplicate_check_adds_nothing(self, track, rig):
         server.asc.track_exists_in_playlist.side_effect = lambda *a: (False, "Music timed out")
-        result = self._add(track)
+        server.asc.find_tracks.side_effect = lambda name, artist, playlist=None: (
+            (False, "Music timed out") if playlist else (True, [])
+        )
+        report = server._playlist_add_report("Test", track, auto_add=True)
+        result = server._render_add(report)
         assert "check it for duplicates" in result and "Music timed out" in result
-        assert not server._add_landed(result)
+        assert not report.landed
         assert rig.attached == []
         assert not [c for c in rig.http.calls if c.request.method == "POST"]
 
@@ -107,27 +112,25 @@ class TestAddByIdWaitsForSync:
         assert rig.attached == [("Other", "B Sides")]
         assert rig.clock.now < server._SYNC_POLL_BUDGET_S + 10
 
-    def test_owned_song_under_another_album_name_is_attached_and_reported(self, rig):
-        rig.local["Other"] = [("Retitled", 0.0)]
-        result = self._add("2220000001")
+    def test_owned_song_the_user_retagged_is_found_by_its_new_tags(self, rig):
+        rig.http.replace(
+            "GET",
+            f"{server.BASE_URL}/catalog/us/songs/2220000001",
+            json={
+                "data": [
+                    _song("2220000001", OTHER, "i.2", {**OTHER, "albumName": "Retitled"}),
+                ]
+            },
+        )
+        rig.local["Other"] = [("B Sides", 0.0), ("Retitled", 0.0)]
+        report = server._playlist_add_report("Test", "2220000001", auto_add=True)
         assert rig.attached == [("Other", "Retitled")]
-        assert "Added 1 track(s)" in result
-        assert "Retitled" in result
-        assert server._add_landed(result)  # a swap must read this as added
+        assert "Added 1 track(s)" in server._render_add(report)
+        assert report.landed  # a swap must read this as added
 
     def test_same_id_twice_is_added_once(self, rig):
         self._add("2220000001,2220000001")
         assert rig.attached == [("Other", "B Sides")]
-
-
-def test_exact_lookups_never_match_part_of_a_title_or_album(monkeypatch):
-    seen = []
-    monkeypatch.setattr(applescript, "run_applescript", lambda s: seen.append(s) or (True, "Added"))
-    applescript.add_track_to_playlist("P", "Story", "Ann", "Right Album", exact=True)
-    applescript.find_library_track("Story", "Ann", "Right Album")
-    for script in seen:
-        assert 'name is "Story"' in script and 'album is "Right Album"' in script
-        assert 'name contains "Story"' not in script and "album contains" not in script
 
 
 class TestWrongArtistIsNotExact:
@@ -152,6 +155,156 @@ class TestWrongArtistIsNotExact:
         )
         out = server.library(action="add", track="The Moon", artist="Teresa Teng")
         assert "Someone Else" in out and "9" in out
+
+
+class TestPlaylistAddChecksTheSongItFound:
+    COVER = _song("1440400", {"name": "Hurt", "artistName": "Some Cover Band"})
+    CASH = _song("1440401", {"name": "Hurt", "artistName": "Johnny Cash"})
+    DUET = _song("1440405", {"name": "Don’t Give Up", "artistName": "Peter Gabriel & Kate Bush"})
+    DUET_LIVE = _song("1440406", {"name": "Don’t Give Up (Live)", "artistName": "Peter Gabriel"})
+    TRIBUTE = _song(
+        "1440402", {"name": "Hurt (Johnny Cash Cover)", "artistName": "Some Cover Band"}
+    )
+    MIA_WRAY = _song("1440403", {"name": "Hurt", "artistName": "Mia Wray"})
+    MIA = _song("1440404", {"name": "Hurt", "artistName": "M.I.A."})
+    MIA_PLAIN = _song("1440407", {"name": "Hurt", "artistName": "Mia"})
+    BYRDS = _song("1440500", {"name": "Renaissance Fair", "artistName": "The Byrds"})
+    BEATLES = _song("1440501", {"name": "Yesterday (Remastered 2009)", "artistName": "The Beatles"})
+    BEATLES_TRIBUTE = _song(
+        "1440502", {"name": "Yesterday", "artistName": "The Beatles Revival Band"}
+    )
+    CHK_CHK_CHK = _song("1440503", {"name": "Hurt", "artistName": "!!!"})
+    QUEEN = _song("1440800", {"name": "Don’t Stop Me Now", "artistName": "Queen"})
+    QUEEN_TRIBUTE = _song(
+        "1440801", {"name": "Don't Stop Me Now", "artistName": "Queen Tribute Band"}
+    )
+    HALO = _song("1440600", {"name": "Halo", "artistName": "Beyoncé"})
+    HALO_TRIBUTE = _song("1440601", {"name": "Halo", "artistName": "Beyonce Tribute Band"})
+    ACOUSTIC = _song("1440900", {"name": "Fast Car (Acoustic)", "artistName": "Real Singer"})
+    ACOUSTIC_COVER = _song("1440901", {"name": "Fast Car", "artistName": "Acoustic Covers"})
+    LOVE_HATE = _song("1440902", {"name": "Love/Hate", "artistName": "Foo"})
+    CRASH = _song("1440903", {"name": "Crash Into Me", "artistName": "Dave Matthews Band"})
+    CRASH_LIVE = _song(
+        "1440904", {"name": "Crash Into Me (Live)", "artistName": "Dave Matthews & Tim Reynolds"}
+    )
+    KANSAS = _song("1440905", {"name": "Kansas (Live)", "artistName": "The Devil Wears Prada"})
+    BY_KANSAS = _song("1440906", {"name": "Song for America (Live)", "artistName": "Kansas"})
+    SILENCE = _song(
+        "1440907", {"name": "The Sound of Silence", "artistName": "Simon & Garfunkel"}
+    )
+    SILENCE_COVER = _song("1440908", {"name": "The Sound of Silence", "artistName": "Disturbed"})
+    ZEPPELIN = _song("1440700", {"name": "Rock and Roll", "artistName": "Led Zeppelin"})
+
+    @pytest.fixture(
+        params=[(True, "Mix"), (True, "p.1"), (False, "Mix")],
+        ids=["macos by name", "macos by id", "elsewhere"],
+    )
+    def add(self, request, mock_config_dir, monkeypatch):
+        """Returns add(found, **request) -> (output, IDs of the songs written, preview)."""
+        on_macos, playlist = request.param
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", on_macos)
+        monkeypatch.setattr(server, "get_headers", lambda: {})
+        monkeypatch.setattr(server, "get_storefront", lambda: "us")
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
+        monkeypatch.setattr(server, "_verify_track_in_playlist", lambda *a: True)
+        monkeypatch.setattr(server.amp_api, "_headers", lambda: {})
+        asc = MagicMock()
+        asc.add_track_to_playlist.return_value = (False, "Track not found")
+        asc.get_playlist_names.return_value = (True, ["Mix"])
+        asc.track_exists_in_playlist.return_value = (True, False)
+        monkeypatch.setattr(server, "asc", asc)
+        mix = {"id": "p.1", "attributes": {"name": "Mix", "canEdit": True}}
+
+        def run(found, **kw):
+            with responses.RequestsMock(assert_all_requests_are_fired=False) as http:
+                http.get(
+                    re.compile(r"https://[^/]+/v1/catalog/us/search"),
+                    json={"results": {"songs": {"data": found}}},
+                )
+                for song in found:
+                    owned = _song(song["id"], song["attributes"], f"i.{song['id']}")
+                    http.get(
+                        f"{server.BASE_URL}/catalog/us/songs/{song['id']}", json={"data": [owned]}
+                    )
+                http.get(re.compile(r".*/me/library/playlists/p\.1/tracks"), json={"data": []})
+                http.get(re.compile(r".*/me/library/playlists(\?|$)"), json={"data": [mix]})
+                http.post(re.compile(r".*/me/library(\?|$)"), status=202)
+                http.post(re.compile(r".*/me/library/playlists/p\.1/tracks"), status=204)
+                call = {"action": "add", "playlist": playlist, "auto_add": True, **kw}
+                preview = server.playlist(**call, dry_run=True)
+                assert not [c for c in http.calls if c.request.method == "POST"]
+                out = server.playlist(**call)
+                written = set()
+                for c in http.calls:
+                    if c.request.method != "POST":
+                        continue
+                    written.update(re.findall(r"songs%5D=(\d+)", c.request.url))
+                    body = (c.request.body or b"").decode()
+                    written.update(re.findall(r'"id": "(?:i\.)?(\d+)"', body))
+            return out, written, preview
+
+        return run
+
+    @pytest.mark.parametrize(
+        "found, track, artist, missing",
+        [
+            (COVER, "Hurt", "Johnny Cash", "Johnny Cash"),
+            (COVER, "Hurt", "!!!", "!!!"),
+            (COVER, "Hurt - Johnny Cash", "", "Johnny Cash"),
+            (TRIBUTE, "Hurt - Johnny Cash", "", "Johnny Cash"),
+            (TRIBUTE, "Hurt - Johnny Cash", " ", "Johnny Cash"),
+            (TRIBUTE, "Hurt – Johnny Cash", "", "Johnny Cash"),
+            (COVER, "Hurt - Me", "", "Me"),
+            (COVER, "Hurt", "The Some Cover Band", "The Some Cover Band"),
+        ],
+    )
+    def test_another_artists_song_is_refused_and_offered_by_id(
+        self, add, found, track, artist, missing
+    ):
+        out, written, preview = add([found], track=track, artist=artist)
+        assert written == set()
+        for text in (out, preview):
+            assert f"{track}: not found by {missing}" in text
+            assert "by Some Cover Band" in text and found["id"] in text
+        assert "Would fail (1)" in preview and "Would add" not in preview
+
+    @pytest.mark.parametrize(
+        "found, track", [(COVER, "Hurts So Good"), (BY_KANSAS, "Kansas - Live")]
+    )
+    def test_a_song_with_another_title_is_refused(self, add, found, track):
+        _, written, preview = add([found], track=track)
+        assert written == set()
+        assert "Would fail (1)" in preview
+
+    @pytest.mark.parametrize(
+        "found, track, artist, wanted",
+        [
+            ([COVER, CASH], "Hurt", "Johnny Cash", CASH),
+            ([COVER, CASH], "Hurt - Johnny Cash", "", CASH),
+            ([COVER, CASH], "Johnny Cash - Hurt", "", CASH),
+            ([DUET_LIVE, DUET], "Don't Give Up", "Peter Gabriel", DUET),
+            ([MIA_WRAY, MIA], "Hurt", "M.I.A.", MIA),
+            ([MIA_PLAIN, MIA], "Hurt", "M.I.A.", MIA),
+            ([CRASH_LIVE, CRASH], "Crash Into Me", "Dave Matthews", CRASH),
+            ([BY_KANSAS, KANSAS], "Kansas - Live", "", KANSAS),
+            ([SILENCE_COVER, SILENCE], "Sound of Silence - Simon & Garfunkel", "", SILENCE),
+            ([BYRDS, BEATLES], "Yesterday", "The Beatles", BEATLES),
+            ([BYRDS, BEATLES], "Yesterday - Remastered 2009", "", BEATLES),
+            ([BEATLES_TRIBUTE, BEATLES], "Yesterday", "Beatles", BEATLES),
+            ([BEATLES_TRIBUTE, BEATLES], "Yesterday - The Beatles", "", BEATLES),
+            ([CASH, CHK_CHK_CHK], "Hurt", "", CASH),
+            ([HALO, HALO_TRIBUTE], "Halo", "Beyonce", HALO),
+            ([QUEEN, QUEEN_TRIBUTE], "Don't Stop Me Now", "Queen", QUEEN),
+            ([QUEEN, QUEEN_TRIBUTE], "Don't Stop Me Now", "", QUEEN),
+            ([ZEPPELIN], "Rock & Roll", "Led Zeppelin", ZEPPELIN),
+            ([ACOUSTIC, ACOUSTIC_COVER], "Fast Car - Acoustic", "", ACOUSTIC),
+            ([LOVE_HATE], "Love Hate", "Foo", LOVE_HATE),
+        ],
+    )
+    def test_the_requested_song_is_added(self, add, found, track, artist, wanted):
+        _, written, preview = add(found, track=track, artist=artist)
+        assert written == {wanted["id"]}
+        assert f"  {wanted['id']}\n" in preview
 
 
 class TestPlayerMessages:
