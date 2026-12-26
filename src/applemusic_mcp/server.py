@@ -11240,9 +11240,10 @@ def _catalog_miss_play(name: str, artist: str, url: str, reveal: bool) -> str:
         # Refused by the level, not by macOS: granting Accessibility wouldn't help.
         return f"[Catalog] Found {name} by {artist}. {msg}"
 
+    pane = macperms.ui_permission()
     return (
         f"[Catalog] Found {name} by {artist} — couldn't auto-play it in Music. "
-        "Grant Accessibility (System Settings → Privacy & Security → Accessibility) "
+        f"Grant {pane} (System Settings → Privacy & Security → {pane}) "
         "for your terminal/MCP host, "
         + (
             "or play in the web player: set mode=web, or pass engine='web' for this call."

@@ -1381,7 +1381,7 @@ def test_get_search_field(monkeypatch):
 
 
 def test_classify_as_error():
-    assert "Accessibility permission" in asc._classify_as_error("err -1743 here")
+    assert "Automation permission" in asc._classify_as_error("err -1743 here")
     assert "UI element not found" in asc._classify_as_error("err -1728 here")
     assert "Unexpected UI automation error" in asc._classify_as_error("weird thing")
 
@@ -1418,7 +1418,7 @@ def test_check_ui_accessible(monkeypatch):
     # run_applescript not ok -> classified
     setrun(monkeypatch, const(False, "err -1743"))
     ok, reason = asc.check_ui_accessible()
-    assert ok is False and "Accessibility" in reason
+    assert ok is False and "Automation" in reason
 
     # windows > 0 -> accessible
     setrun(monkeypatch, const(True, "2"))
@@ -1854,7 +1854,7 @@ def test_focus_search_field(monkeypatch):
     monkeypatch.setattr(asc, "check_ui_accessible", lambda: (True, ""))
     setrun(monkeypatch, const(False, "weird -1743"))
     ok, msg = asc._focus_search_field("q")
-    assert ok is False and "Accessibility" in msg
+    assert ok is False and "Automation" in msg
 
 
 def test_wait_for_top_results(monkeypatch):
@@ -1883,7 +1883,7 @@ def test_wait_for_top_results(monkeypatch):
     setrun(monkeypatch, const(False, "err -1743"))
     monkeypatch.setattr(asc, "check_ui_accessible", lambda: (True, ""))
     ok, msg = asc._wait_for_top_results(timeout=1.0)
-    assert ok is False and "Accessibility" in msg
+    assert ok is False and "Automation" in msg
 
 
 def test_parse_top_results():
@@ -2015,7 +2015,7 @@ def test_open_search_popover(monkeypatch):
     setrun(monkeypatch, Seq([(True, ""), (False, "err -1743")], default=(False, "err -1743")))
     monkeypatch.setattr(asc, "check_ui_accessible", lambda: (True, ""))
     ok, msg = asc._open_search_popover("q")
-    assert ok is False and "Accessibility" in msg
+    assert ok is False and "Automation" in msg
 
     # navigate ok but popover never appears -> poll body runs once, then timeout
     monkeypatch.setattr(asc.time, "monotonic", Seq([0.0, 0.0], default=99.0))

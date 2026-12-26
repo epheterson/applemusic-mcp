@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Switching apps while Music is being controlled** no longer sends the clicks and keystrokes to the app you switched to. Each step brings Music back once; if another app is still in front, it stops and says so.
 - **Playing a link while another song plays** no longer reports success without playing it. The other song is paused, and resumes if the link can't be played. If the web player takes over, Music stays paused so the two don't overlap.
+- **Permission messages** name the setting your macOS shows. Apple renamed Accessibility to Device Control and Data Access in macOS 27, and to System & App Protection Override in 27.3. A refused Automation permission is no longer reported as Accessibility.
 
 ## [0.25.0] - 2026-12-23
 
