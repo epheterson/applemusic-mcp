@@ -24,6 +24,8 @@ import shutil
 import time
 from typing import Any, Callable, Optional
 
+from . import macperms
+
 
 def is_available() -> bool:
     """Check if AppleScript is available (macOS with osascript)."""
@@ -2842,8 +2844,14 @@ def _classify_as_error(error_text: str) -> str:
     """Map a raw AppleScript error string to a human-readable, actionable message."""
     if "-1743" in error_text:
         return (
-            "Accessibility permission not granted. Open System Settings → "
-            "Privacy & Security → Accessibility and enable your terminal app."
+            "Automation permission not granted. Open System Settings → Privacy & Security → "
+            "Automation and turn on System Events and Music under your terminal/MCP host."
+        )
+    if "assistive access" in error_text:
+        pane = macperms.ui_permission()
+        return (
+            f"{pane} permission not granted. Open System Settings → Privacy & Security → "
+            f"{pane} and enable your terminal/MCP host."
         )
     if "-1728" in error_text:
         return (
@@ -3659,9 +3667,10 @@ def open_catalog_and_play(
     # Opened the page but couldn't start playback within the window. Report
     # failure (not success) so callers can fall back instead of claiming a play
     # that never happened. Accessibility permission is the usual culprit.
+    pane = macperms.ui_permission()
     hint = (
-        "could not start playback — grant Accessibility (System Settings → "
-        "Privacy & Security → Accessibility) for your terminal/MCP host, or play it manually"
+        f"could not start playback — grant {pane} (System Settings → "
+        f"Privacy & Security → {pane}) for your terminal/MCP host, or play it manually"
     )
     if has_track_param:
         return False, f"Opened the track in Music but {hint}."

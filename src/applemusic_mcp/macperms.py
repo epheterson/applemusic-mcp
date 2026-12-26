@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import platform
 import struct
 import subprocess
 import sys
@@ -85,12 +86,23 @@ def accessibility() -> Optional[bool]:
         return None
 
 
-_COL = 27  # label column width, so the states line up
+def ui_permission() -> str:
+    """What this macOS calls the permission for clicking in other apps, as
+    listed under Privacy & Security."""
+    version = tuple(int(n) for n in platform.mac_ver()[0].split(".") if n)
+    if version >= (27, 3):
+        return "System & App Protection Override"
+    if version >= (27,):
+        return "Device Control and Data Access"
+    return "Accessibility"
+
+
+_COL = 26  # label column width, so the states line up
 _INDENT = "      "
 
 
 def _row(label: str, state: str) -> str:
-    return f"  {label:<{_COL}}{state}".rstrip()
+    return f"  {label:<{_COL}} {state}".rstrip()
 
 
 def _start_hidden(bundle_id: str) -> None:
@@ -145,13 +157,13 @@ def report_lines(level: Level, who: str) -> list[str]:
         trusted = accessibility()
         state = {True: "granted", False: "not granted"}.get(trusted, "couldn't check")
         lines += [
-            _row("Accessibility", state),
+            _row(ui_permission(), state),
             f"{_INDENT}Used for: playing catalog songs that aren't in your library, and "
             "catalog search without the sign-in (clicks in Music.app)",
         ]
         if trusted is False:
             lines.append(
-                f"{_INDENT}Fix: System Settings > Privacy & Security > Accessibility > {who}"
+                f"{_INDENT}Fix: System Settings > Privacy & Security > {ui_permission()} > {who}"
             )
         lines += _automation_rows(
             "System Events",

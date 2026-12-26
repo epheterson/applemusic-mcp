@@ -1,5 +1,7 @@
 """macOS permission reads (never prompt) and the status lines built from them."""
 
+import pytest
+
 from applemusic_mcp import capabilities, macperms
 
 
@@ -18,8 +20,9 @@ def test_off_macos_reports_nothing(monkeypatch):
     assert macperms.report_lines(capabilities.parse(None, None), "your terminal") == []
 
 
-def _fake(monkeypatch, states, ax):
+def _fake(monkeypatch, states, ax, macos="26.4"):
     monkeypatch.setattr(macperms.sys, "platform", "darwin")
+    monkeypatch.setattr(macperms.platform, "mac_ver", lambda: (macos, ("", "", ""), "arm64"))
     monkeypatch.setattr(macperms, "automation", lambda bundle: states[bundle])
     monkeypatch.setattr(macperms, "accessibility", lambda: ax)
 
@@ -58,6 +61,26 @@ def test_ui_scripting_adds_accessibility_and_system_events(monkeypatch):
         "      Fix: System Settings > Privacy & Security > Accessibility > your terminal"
     )
     assert "  Automation > System Events allowed" in lines
+
+
+@pytest.mark.parametrize(
+    "macos, pane",
+    [
+        ("15.6", "Accessibility"),
+        ("26.4", "Accessibility"),
+        ("27.0", "Device Control and Data Access"),
+        ("27.2.1", "Device Control and Data Access"),
+        ("27.3", "System & App Protection Override"),
+        ("28.0", "System & App Protection Override"),
+        ("", "Accessibility"),
+    ],
+)
+def test_ui_permission_uses_the_name_this_macos_shows(monkeypatch, macos, pane):
+    _fake(monkeypatch, ALL_OK, False, macos)
+    assert macperms.ui_permission() == pane
+    lines = macperms.report_lines(capabilities.parse(None, None), "your terminal")
+    assert any(line.startswith(f"  {pane}") and line.endswith(" not granted") for line in lines)
+    assert f"      Fix: System Settings > Privacy & Security > {pane} > your terminal" in lines
 
 
 def test_system_events_not_running_is_started_then_checked(monkeypatch):

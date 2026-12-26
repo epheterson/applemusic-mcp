@@ -402,7 +402,7 @@ osascript stderr messages map to a small set of environmental states. When Apple
 
 The remaining UI automation controls Music.app through System Events (Accessibility API) and CoreGraphics (mouse events).
 
-**Requirements:** Display attached, Music.app visible, Accessibility permissions for System Events (System Settings → Privacy & Security → Accessibility).
+**Requirements:** Display attached, Music.app visible, and permission to click in other apps, under System Settings → Privacy & Security: **Accessibility** up to macOS 26, **Device Control and Data Access** on 27.0 to 27.2, **System & App Protection Override** from 27.3.
 
 ## Key Concepts
 

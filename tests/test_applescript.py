@@ -1240,12 +1240,20 @@ class TestUISearchParsing:
 class TestClassifyAsError:
     """Unit tests for _classify_as_error()."""
 
-    def test_accessibility_not_granted(self):
+    def test_automation_refused(self):
+        """-1743 is the Automation permission, not the one for clicks."""
         import applemusic_mcp.applescript as asc
 
         msg = asc._classify_as_error("execution error: (-1743)")
-        assert "Accessibility" in msg
-        assert "System Settings" in msg
+        assert "Privacy & Security → Automation" in msg
+        assert asc.macperms.ui_permission() not in msg
+
+    def test_clicks_not_allowed_names_this_macos_pane(self, monkeypatch):
+        import applemusic_mcp.applescript as asc
+
+        monkeypatch.setattr(asc.macperms, "ui_permission", lambda: "Some Pane")
+        msg = asc._classify_as_error("osascript is not allowed assistive access. (-1719)")
+        assert "Privacy & Security → Some Pane" in msg
 
     def test_element_not_found(self):
         import applemusic_mcp.applescript as asc
@@ -1287,7 +1295,7 @@ class TestCheckUiAccessible:
         monkeypatch.setattr(asc, "run_applescript", lambda _: (False, "(-1743)"))
         ok, reason = asc.check_ui_accessible()
         assert ok is False
-        assert "Accessibility" in reason
+        assert "Automation" in reason
 
     def test_short_circuits_clean_when_locked(self, monkeypatch):
         # The clean CGSession-based lock check must fire BEFORE any AppleScript,

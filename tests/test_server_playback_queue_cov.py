@@ -701,7 +701,7 @@ class TestCatalogMissPlay:
         out = server._catalog_miss_play(
             "Strobe", "deadmau5", "https://music.apple.com/...", reveal=False
         )
-        assert "Accessibility" in out and ("web" in out.lower() or "engine=" in out.lower())
+        assert server.macperms.ui_permission() in out and ("web" in out.lower() or "engine=" in out.lower())
 
     def test_no_user_token_signin_message(self, monkeypatch):
         """Line 7210: no user token -> 'signin' in message."""
