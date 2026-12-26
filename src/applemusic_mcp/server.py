@@ -11189,6 +11189,21 @@ def _try_ui_catalog_play(
     return False, msg
 
 
+def _browser_play_instead(url: str, shuffle: bool = False) -> str:
+    """Play a link in the web player after Music couldn't. Music is paused first so
+    the two don't play at once, and carries on if the web player fails too."""
+    was_playing = asc._music_running() and asc._check_playing()  # don't launch it to ask
+    if was_playing and not asc.pause()[0]:
+        return "Error: couldn't pause Music to play this in the web player"
+    msg = "Error"
+    try:
+        msg = _browser_play(_web_player(_playback_engine("web")), url=url, shuffle=shuffle)
+    finally:
+        if was_playing and msg.startswith("Error"):
+            asc.play()
+    return msg
+
+
 def _catalog_miss_play(name: str, artist: str, url: str, reveal: bool) -> str:
     """A catalog item isn't in the library and the UI-search play didn't take.
     Play it natively in Music.app by deep-linking the URL and driving the UI
@@ -11218,7 +11233,7 @@ def _catalog_miss_play(name: str, artist: str, url: str, reveal: bool) -> str:
     pinned_native = _mode_pinned_native()
     lvl = capabilities.current()
     if not pinned_native and has_user_token() and lvl.web:
-        bmsg = _browser_play(_web_player(_playback_engine("web")), url=url)
+        bmsg = _browser_play_instead(url)
         if not bmsg.startswith("Error"):
             return f"[Catalog→Browser] {bmsg}"
     if lvl.explicit and not lvl.ui:
@@ -11341,7 +11356,7 @@ def _playback_play(
         # playback is pinned to native (same policy as _catalog_miss_play).
         pinned_native = _mode_pinned_native()
         if not pinned_native and has_user_token() and capabilities.current().web:
-            bmsg = _browser_play(_web_player(_playback_engine("web")), url=url, shuffle=shuffle)
+            bmsg = _browser_play_instead(url, shuffle)
             if not bmsg.startswith("Error"):
                 audit_log.log_action("play_url", {"url": url, "via": "browser"})
                 return f"[Browser] {bmsg}"

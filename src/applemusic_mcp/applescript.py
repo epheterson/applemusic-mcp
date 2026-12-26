@@ -622,6 +622,36 @@ def _ui_denied(feature: str) -> str | None:
     return capabilities.denied_message(feature, "ui")
 
 
+# Keystrokes and mouse events go to the app in front, whichever that is. Each script
+# checks right before it sends one, so nothing is typed or clicked in another app.
+_NOT_IN_FRONT = "MUSIC_NOT_FRONTMOST"
+_IN_FRONT = f'if not frontmost then error "{_NOT_IN_FRONT}"'
+
+
+class FocusLost(Exception):
+    """Another app was in front, and still was after bringing Music back once."""
+
+    def __str__(self) -> str:
+        if is_screen_locked():
+            return "The screen is locked, and controlling Music's window needs it unlocked."
+        return (
+            "Another app came to the front while Music was being controlled, so it was "
+            "stopped. Try again and leave Music in front until it finishes."
+        )
+
+
+def _with_music_in_front(act: Callable[[], tuple[bool, str]]) -> tuple[bool, str]:
+    """Run ``act``; if Music wasn't in front, bring it back and run it once more."""
+    ok, out = act()
+    if _NOT_IN_FRONT not in out:
+        return ok, out
+    run_applescript('tell application "Music" to activate\ndelay 0.5')
+    ok, out = act()
+    if _NOT_IN_FRONT in out:
+        raise FocusLost()
+    return ok, out
+
+
 def update_cloud_library(min_interval: float = _CLOUD_NUDGE_MIN_INTERVAL) -> tuple[bool, str]:
     """Nudge an iCloud Music Library sync via File > Library > Update Cloud Library,
     so a track just added to the library over the API shows up in the LOCAL
@@ -668,7 +698,10 @@ def update_cloud_library(min_interval: float = _CLOUD_NUDGE_MIN_INTERVAL) -> tup
     -- (e.g. Sync Library disabled) — otherwise we'd steal focus and not give it back.
     if priorApp is not "" and priorApp is not "Music" then
         try
-            tell application "System Events" to tell process priorApp to set frontmost to true
+            tell application "System Events"
+                -- Not if the user has already switched to something else.
+                if frontmost of process "Music" then set frontmost of process priorApp to true
+            end tell
         end try
     end if
     if clickErr is not "" then
@@ -2785,7 +2818,7 @@ end tell"""
 tell application "System Events"
     tell process "Music"
         try
-            keystroke "f" using command down
+            if frontmost then keystroke "f" using command down
             delay 0.5
         end try
     end tell
@@ -3149,7 +3182,7 @@ tell application "System Events"
             try
                 get splitter group 1 of window 1
             on error
-                keystroke "1" using command down
+                if frontmost then keystroke "1" using command down
                 delay 1
             end try
         end if
@@ -3158,84 +3191,73 @@ end tell"""
     )
 
 
-def _jxa_mouse_move(x: float, y: float) -> bool:
-    """Move the mouse cursor via CoreGraphics (JXA). Triggers hover effects.
+def _post_mouse(events: str) -> bool:
+    """Post CoreGraphics mouse events (JXA) if Music is in front.
 
-    Uses osascript -l JavaScript to call CoreGraphics CGEventCreateMouseEvent,
-    which generates real mouse events that trigger hover-dependent UI elements
-    in Music.app (like the per-track play checkbox).
-
-    Returns True if the command succeeded.
+    Real mouse events trigger what AppleScript's ``click`` can't: hover effects,
+    double-clicks, and controls that ignore AXPress. Returns True if they were sent;
+    raises FocusLost if another app stayed in front.
     """
     if _ui_denied("Moving or clicking the mouse"):
         return False
-    # 0.05s lets the OS commit the CGEvent before osascript exits.
     script = f'''ObjC.import("CoreGraphics");
-var p = $.CGPointMake({x}, {y});
+ObjC.import("AppKit");
+function run() {{
+var front = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+if (front.isNil() || front.bundleIdentifier.js !== "com.apple.Music") return "{_NOT_IN_FRONT}";
+{events}
+return "ok";
+}}'''
+
+    def post() -> tuple[bool, str]:
+        try:
+            result = subprocess.run(
+                ["osascript", "-l", "JavaScript", "-e", script],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            return result.returncode == 0, result.stdout or ""
+        except Exception:
+            return False, ""
+
+    return _with_music_in_front(post)[0]
+
+
+def _jxa_mouse_move(x: float, y: float) -> bool:
+    """Move the mouse cursor, which reveals hover-only controls (like the per-track
+    play checkbox)."""
+    # 0.05s lets the OS commit the CGEvent before osascript exits.
+    return _post_mouse(f"""var p = $.CGPointMake({x}, {y});
 var e = $.CGEventCreateMouseEvent($(), $.kCGEventMouseMoved, p, 0);
 $.CGEventPost($.kCGHIDEventTap, e);
-delay(0.05);
-"ok"'''
-    try:
-        result = subprocess.run(
-            ["osascript", "-l", "JavaScript", "-e", script],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        return result.returncode == 0
-    except (subprocess.TimeoutExpired, Exception):
-        return False
+delay(0.05);""")
 
 
 def _jxa_mouse_click(x: float, y: float) -> bool:
-    """Left-click at coordinates via CoreGraphics (JXA).
-
-    Posts down+up CGEvents at the given pixel. Bypasses AppleScript's
-    element resolution — useful when re-finding an element by description
-    is unreliable (duplicate descriptions, re-ordered elements).
-
-    Returns True if the command succeeded.
-    """
-    if _ui_denied("Moving or clicking the mouse"):
-        return False
+    """Left-click at coordinates. Bypasses AppleScript's element resolution, useful
+    when re-finding an element by description is unreliable (duplicate descriptions,
+    re-ordered elements)."""
     # 0.05s down→up gap is the minimum that registers as a click (lower
     # is treated as separate down/up events).
-    script = f'''ObjC.import("CoreGraphics");
-var p = $.CGPointMake({x}, {y});
+    return _post_mouse(f"""var p = $.CGPointMake({x}, {y});
 var down = $.CGEventCreateMouseEvent($(), $.kCGEventLeftMouseDown, p, $.kCGMouseButtonLeft);
 $.CGEventPost($.kCGHIDEventTap, down);
 delay(0.05);
 var up = $.CGEventCreateMouseEvent($(), $.kCGEventLeftMouseUp, p, $.kCGMouseButtonLeft);
-$.CGEventPost($.kCGHIDEventTap, up);
-"ok"'''
-    try:
-        result = subprocess.run(
-            ["osascript", "-l", "JavaScript", "-e", script],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        return result.returncode == 0
-    except (subprocess.TimeoutExpired, Exception):
-        return False
+$.CGEventPost($.kCGHIDEventTap, up);""")
 
 
 def _jxa_mouse_double_click(x: float, y: float) -> bool:
-    """Double-click at coordinates via CoreGraphics (JXA).
+    """Double-click at coordinates.
 
     A single click on a Music.app track row only *selects* it; playback needs a
     real double-click. AppleScript's ``click`` (AXPress) doesn't fire these
     custom rows at all, so we post two down/up pairs with the click-state event
     field (1) set to 1 then 2 so the OS coalesces them into a double-click.
     Verified live: double-clicking a track row plays that specific track.
-
-    Returns True if the command succeeded.
     """
-    if _ui_denied("Moving or clicking the mouse"):
-        return False
-    script = f'''ObjC.import("CoreGraphics");
-var p = $.CGPointMake({x}, {y});
+    return _post_mouse(f"""var p = $.CGPointMake({x}, {y});
 for (var i = 1; i <= 2; i++) {{
   var d = $.CGEventCreateMouseEvent($(), $.kCGEventLeftMouseDown, p, $.kCGMouseButtonLeft);
   var u = $.CGEventCreateMouseEvent($(), $.kCGEventLeftMouseUp, p, $.kCGMouseButtonLeft);
@@ -3245,18 +3267,7 @@ for (var i = 1; i <= 2; i++) {{
   delay(0.05);
   $.CGEventPost($.kCGHIDEventTap, u);
   delay(0.05);
-}}
-"ok"'''
-    try:
-        result = subprocess.run(
-            ["osascript", "-l", "JavaScript", "-e", script],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        return result.returncode == 0
-    except (subprocess.TimeoutExpired, Exception):
-        return False
+}}""")
 
 
 def _hover_with_nudge(cx: float, cy: float) -> bool:
@@ -3272,37 +3283,19 @@ def _hover_with_nudge(cx: float, cy: float) -> bool:
 
 
 def _jxa_scroll_down(x: float, y: float, amount: int = 10) -> bool:
-    """Scroll down at coordinates via CoreGraphics (JXA).
-
-    Moves mouse to position first, then sends scroll wheel events.
-    Used to bring off-screen track rows into view.
-
-    Returns True if the command succeeded.
-    """
-    if _ui_denied("Moving or clicking the mouse"):
+    """Move the mouse to a position and scroll down there, to bring off-screen
+    track rows into view. Each step is its own script so each one checks that
+    Music is still in front."""
+    if not _jxa_mouse_move(x, y):
         return False
-    script = f'''ObjC.import("CoreGraphics");
-var p = $.CGPointMake({x}, {y});
-var m = $.CGEventCreateMouseEvent($(), $.kCGEventMouseMoved, p, 0);
-$.CGEventPost($.kCGHIDEventTap, m);
-delay(0.3);
-for (var i = 0; i < {amount}; i++) {{
-    var s = $.CGEventCreateScrollWheelEvent($(), 0, 1, -3);
-    $.CGEventPost($.kCGHIDEventTap, s);
-    delay(0.1);
-}}
-delay(0.5);
-"ok"'''
-    try:
-        result = subprocess.run(
-            ["osascript", "-l", "JavaScript", "-e", script],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        return result.returncode == 0
-    except (subprocess.TimeoutExpired, Exception):
-        return False
+    time.sleep(0.3)
+    for _ in range(amount):
+        if not _post_mouse("""var s = $.CGEventCreateScrollWheelEvent($(), 0, 1, -3);
+$.CGEventPost($.kCGHIDEventTap, s);
+delay(0.05);"""):
+            return False
+    time.sleep(0.5)
+    return True
 
 
 def _find_highlighted_track_position() -> Optional[tuple[float, float, str]]:
@@ -3621,31 +3614,47 @@ def open_catalog_and_play(
     if not open_ok:
         return False, open_msg
 
+    # Pause what's playing: every check below asks "is Music playing?", and the
+    # old song would pass for the new one.
+    was_playing = _check_playing()
+    if was_playing:
+        paused, why = pause()
+        if not paused:
+            return False, f"Opened the page in Music but couldn't pause the current song: {why}"
+
     # Adaptive polling: check frequently, attempt playback as soon as page loads
     # Initial wait for Music.app to start loading content
     time.sleep(2)
     deadline = time.time() + timeout
     attempt = 0
+    gave_up = ""
 
     while time.time() < deadline:
         # Check if Music already started playing on its own
         if _check_playing():
             return True, "Playing (auto-started after opening URL)"
 
-        if has_track_param:
-            ok, msg = _play_specific_track(track_name)
+        try:
+            if has_track_param:
+                ok, msg = _play_specific_track(track_name)
+            else:
+                ok, msg = _click_play_or_shuffle(shuffle)
             if ok:
                 return True, msg
-        else:
-            ok, msg = _click_play_or_shuffle(shuffle)
-            if ok:
-                return True, msg
+        except FocusLost as lost:
+            gave_up = f"Opened the page in Music but couldn't play it. {lost}"
+            break
 
         # Wait before retrying — longer gaps on early attempts (content loading),
         # shorter gaps on later attempts (UI may just need another try)
         attempt += 1
         wait = 2.0 if attempt <= 2 else 1.0
         time.sleep(wait)
+
+    if was_playing:
+        play()
+    if gave_up:
+        return False, gave_up
 
     # Opened the page but couldn't start playback within the window. Report
     # failure (not success) so callers can fall back instead of claiming a play
@@ -4293,8 +4302,7 @@ def _focus_search_field(query: str) -> tuple[bool, str]:
     PATH_ERROR_MARKERS = ("Can't get", "AppleEvent handler failed", "-10000", "-1728")
 
     def _emit(field_path: str) -> tuple[bool, str]:
-        return run_applescript(
-            f"""
+        script = f"""
 tell application "System Events"
     tell process "Music"
         try
@@ -4302,6 +4310,7 @@ tell application "System Events"
             click UI element 1 of row 1 of outline 1 of scroll area 1 of sg
             delay 0.4
         end try
+        {_IN_FRONT}
         keystroke "f" using command down
         delay 0.5
         set searchField to {field_path}
@@ -4313,12 +4322,14 @@ tell application "System Events"
         -- second dismisses the autocomplete popover that lingers and blocks
         -- subsequent hover-to-click on result rows. Eric's manual workflow
         -- requires two Enters to clear the popover; mirroring that here.
+        {_IN_FRONT}
         key code 36
         delay 0.4
+        {_IN_FRONT}
         key code 36
     end tell
 end tell"""
-        )
+        return _with_music_in_front(lambda: run_applescript(script))
 
     ok, err = _emit(_get_search_field())
     if not ok and any(m in err for m in PATH_ERROR_MARKERS):
@@ -4421,6 +4432,15 @@ tell application "System Events"
 end tell"""
 
 
+_PRESS_ENTER = f"""
+tell application "System Events"
+    tell process "Music"
+        {_IN_FRONT}
+        key code 36
+    end tell
+end tell"""
+
+
 def _wait_for_top_results(timeout: float = 5.0) -> tuple[bool, str]:
     """Poll for Top Results to render. Returns (ok, raw_text_or_error).
 
@@ -4439,9 +4459,7 @@ def _wait_for_top_results(timeout: float = 5.0) -> tuple[bool, str]:
         if ok and raw and raw.strip() != "NO_RESULTS":
             return True, raw
         if not second_enter_sent and time.monotonic() - start > 1.2:
-            run_applescript(
-                'tell application "System Events" to tell process "Music" to key code 36'
-            )
+            _with_music_in_front(lambda: run_applescript(_PRESS_ENTER))
             second_enter_sent = True
         time.sleep(0.3)
     if not ok:
@@ -4706,7 +4724,7 @@ tell application "System Events"
             click UI element 1 of row 1 of outline 1 of scroll area 1 of sg
             delay 0.4
         end try
-        keystroke "f" using command down
+        if frontmost then keystroke "f" using command down
         delay 0.6
     end tell
 end tell"""
@@ -4715,16 +4733,16 @@ end tell"""
         search_field_path = _get_search_field()
         # Step 3: focus + type via keystroke (not `set value of`, which updates
         # the field without triggering the autocomplete suggestions provider).
-        return run_applescript(
-            f"""
+        script = f"""
 tell application "System Events"
     tell process "Music"
         click {search_field_path}
         delay 0.3
+        {_IN_FRONT}
         keystroke "{_escape_for_applescript(query)}"
     end tell
 end tell"""
-        )
+        return _with_music_in_front(lambda: run_applescript(script))
 
     ok, err = _navigate_and_type()
     if not ok and any(m in err for m in _PATH_ERROR_MARKERS):
@@ -4981,11 +4999,14 @@ def ui_search_catalog(query: str) -> tuple[bool, list[dict], str]:
     for attempt in range(2):
         if attempt > 0:
             time.sleep(1.0)
-        ok, err = _focus_search_field(query)
-        if not ok:
-            last_err = err
-            continue
-        ok, raw = _wait_for_top_results()
+        try:
+            ok, err = _focus_search_field(query)
+            if not ok:
+                last_err = err
+                continue
+            ok, raw = _wait_for_top_results()
+        except FocusLost as lost:
+            return False, [], str(lost)
         if not ok:
             last_err = raw
             continue
@@ -5008,7 +5029,7 @@ tell application "System Events"
         delay 0.2
         set value of searchField to ""
         delay 0.2
-        key code 53
+        if frontmost then key code 53
     end tell
 end tell"""
     )
@@ -5096,7 +5117,10 @@ def ui_play_result_by_query(query: str) -> tuple[bool, str]:
             ui_clear_search()
             return False, f"No song found for '{query}'"
 
-    ok, msg = _play_search_card(target) if target.get("id") else ui_play_result(target["name"])
+    try:
+        ok, msg = _play_search_card(target) if target.get("id") else ui_play_result(target["name"])
+    except FocusLost as lost:
+        ok, msg = False, str(lost)
     ui_clear_search()
     return ok, msg
 

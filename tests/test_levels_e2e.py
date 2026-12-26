@@ -93,6 +93,7 @@ def test_play_by_name_at_web_falls_back_to_browser(monkeypatch, level):
     monkeypatch.setattr(server, "has_user_token", lambda: True)
     monkeypatch.setattr(server, "_web_player", lambda eng: object())
     monkeypatch.setattr(server, "_browser_play", lambda *a, **k: "Playing Strobe")
+    monkeypatch.setattr(server.asc, "_music_running", lambda: False)
     out = server.playback(action="play", track="Strobe", artist="deadmau5")
     assert "Browser" in out and "Playing Strobe" in out
 

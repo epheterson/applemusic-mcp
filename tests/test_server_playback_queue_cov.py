@@ -664,6 +664,7 @@ class TestCatalogMissPlay:
 
     def test_native_fails_browser_fallback(self, monkeypatch):
         """Lines 7194-7201: native play fails, auto pref -> browser fallback."""
+        monkeypatch.setattr(server.asc, "_music_running", lambda: False)
         monkeypatch.setattr(
             server.asc, "open_catalog_and_play", lambda url, track_name="": (False, "UI fail")
         )
@@ -677,6 +678,7 @@ class TestCatalogMissPlay:
 
     def test_browser_fallback_itself_errors(self, monkeypatch):
         """Browser fallback returns Error: -> falls through to Accessibility message."""
+        monkeypatch.setattr(server.asc, "_music_running", lambda: False)
         monkeypatch.setattr(
             server.asc, "open_catalog_and_play", lambda url, track_name="": (False, "UI fail")
         )
@@ -690,6 +692,7 @@ class TestCatalogMissPlay:
 
     def test_pinned_native_no_browser(self, monkeypatch):
         """Line 7197: pinned native -> actionable error, no browser attempt."""
+        monkeypatch.setattr(server.asc, "_music_running", lambda: False)
         monkeypatch.setattr(
             server.asc, "open_catalog_and_play", lambda url, track_name="": (False, "UI fail")
         )
@@ -795,6 +798,7 @@ class TestPlaybackPlay:
 
     def test_url_fail_browser_fallback(self, monkeypatch):
         """Lines 7254-7259: URL play fails, browser fallback succeeds."""
+        monkeypatch.setattr(server.asc, "_music_running", lambda: False)
         self._setup(monkeypatch)
         _mock_headers(monkeypatch)
         monkeypatch.setattr(
@@ -810,6 +814,7 @@ class TestPlaybackPlay:
 
     def test_url_fail_browser_also_errors(self, monkeypatch):
         """Line 7259: browser fallback also fails -> falls through to Error."""
+        monkeypatch.setattr(server.asc, "_music_running", lambda: False)
         self._setup(monkeypatch)
         _mock_headers(monkeypatch)
         monkeypatch.setattr(
