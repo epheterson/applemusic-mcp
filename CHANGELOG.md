@@ -5,13 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.25.1] - 2026-12-26
+
+Fixes for controlling the Music app on macOS. Thanks to [@parkjbdev](https://github.com/parkjbdev) for [#128](https://github.com/epheterson/applemusic-mcp/pull/128).
 
 ### Fixed
 
 - **Switching apps while Music is being controlled** no longer sends the clicks and keystrokes to the app you switched to. Each step brings Music back once; if another app is still in front, it stops and says so.
 - **Playing a link while another song plays** no longer reports success without playing it. The other song is paused, and resumes if the link can't be played. If the web player takes over, Music stays paused so the two don't overlap.
 - **Permission messages** name the setting your macOS shows. Apple renamed Accessibility to Device Control and Data Access in macOS 27, and to System & App Protection Override in 27.3. A refused Automation permission is no longer reported as Accessibility.
+- **`playback(action="settings")`** shows the real volume, shuffle, repeat and player state. It always said volume 0 and shuffle off ([#128](https://github.com/epheterson/applemusic-mcp/pull/128)).
 
 ## [0.25.0] - 2026-12-23
 

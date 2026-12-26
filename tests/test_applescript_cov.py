@@ -10,6 +10,7 @@ The companion file tests/test_applescript.py keeps the live/slow integration
 tests; this file only exercises parsing, formatting, and control-flow.
 """
 
+import re
 import sys
 import types
 
@@ -1815,6 +1816,16 @@ def test_reveal_track(monkeypatch):
     assert asc.reveal_track("T")[0] is True
     setrun(monkeypatch, const(True, "ERROR:Track not found: T"))
     assert asc.reveal_track("T") == (False, "Track not found: T")
+
+
+def test_no_script_returns_a_list_by_starting_with_a_number():
+    """In AppleScript, number & text makes a list, so osascript prints stray
+    commas into the fields. A returned count needs ``as text`` first."""
+    with open(asc.__file__, encoding="utf-8") as f:
+        source = f.read()
+    counts = set(re.findall(r"set (\w+) to \(?count of", source))
+    assert "trackCount" in counts
+    assert [n for n in counts if re.search(rf"return {n} &", source)] == []
 
 
 def test_get_library_stats(monkeypatch):
