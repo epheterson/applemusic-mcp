@@ -4241,7 +4241,7 @@ def get_library_stats() -> tuple[bool, dict]:
         set repeatState to song repeat as string
         set vol to sound volume
 
-        return trackCount & "|||" & playlistCount & "|||" & playerState & "|||" & shuffleState & "|||" & repeatState & "|||" & vol
+        return (trackCount as text) & "|||" & playlistCount & "|||" & playerState & "|||" & shuffleState & "|||" & repeatState & "|||" & vol
     end tell
     """
     success, output = run_applescript(script)
