@@ -758,6 +758,10 @@ def seek(position: float) -> tuple[bool, str]:
 # =============================================================================
 
 
+# Playlist rows end with this character (record separator) rather than a newline,
+# and put the description last: a description can hold line breaks and "|||".
+_ROW_END = "\x1e"
+
 # Apple Music playlists the user added (Replay and other subscription
 # playlists) are not in `every user playlist`. Same row format; never smart.
 # No try around the collection read: if it fails, the bulk script fails and
@@ -770,9 +774,15 @@ _SUBSCRIPTION_ROWS = """
             on error
                 set pCount to 0
             end try
+            try
+                set pDesc to description of r
+                if pDesc is missing value then set pDesc to ""
+            on error
+                set pDesc to ""
+            end try
             if pName is not "" then
                 set pRow to pName & "|||" & (persistent ID of r) & "|||false"
-                set output to output & pRow & "|||" & pCount & "|||" & (time of r) & "\\n"
+                set output to output & pRow & "|||" & pCount & "|||" & (time of r) & "|||" & pDesc & rowEnd
             end if
         end repeat"""
 
@@ -800,8 +810,14 @@ _SUBSCRIPTION_ROWS_SLOW = """
             on error
                 set pTime to "0:00"
             end try
+            try
+                set pDesc to description of p
+                if pDesc is missing value then set pDesc to ""
+            on error
+                set pDesc to ""
+            end try
             if pName is not "" then
-                set output to output & pName & "|||" & pId & "|||false|||" & pCount & "|||" & pTime & "\\n"
+                set output to output & pName & "|||" & pId & "|||false|||" & pCount & "|||" & pTime & "|||" & pDesc & rowEnd
             end if
         end repeat"""
 
@@ -817,6 +833,7 @@ def _get_playlists_bulk() -> tuple[bool, str]:
     per-playlist read, addressed by id so it cannot drift from its row.
     """
     script = f"""
+    set rowEnd to character id {ord(_ROW_END)}
     tell application "Music"
         set allProps to properties of every user playlist
         set output to ""
@@ -827,9 +844,15 @@ def _get_playlists_bulk() -> tuple[bool, str]:
             on error
                 set pCount to 0
             end try
+            try
+                set pDesc to description of r
+                if pDesc is missing value then set pDesc to ""
+            on error
+                set pDesc to ""
+            end try
             if pName is not "" then
                 set pRow to pName & "|||" & (persistent ID of r) & "|||" & (smart of r)
-                set output to output & pRow & "|||" & pCount & "|||" & (time of r) & "\\n"
+                set output to output & pRow & "|||" & pCount & "|||" & (time of r) & "|||" & pDesc & rowEnd
             end if
         end repeat
 {_SUBSCRIPTION_ROWS}
@@ -846,6 +869,7 @@ def _get_playlists_slow() -> tuple[bool, str]:
     # abort the whole listing. We still emit the row by name so it stays
     # addressable, just with whatever fields it would give up.
     script = f"""
+    set rowEnd to character id {ord(_ROW_END)}
     tell application "Music"
         set output to ""
         repeat with p in user playlists
@@ -874,8 +898,14 @@ def _get_playlists_slow() -> tuple[bool, str]:
             on error
                 set pTime to "0:00"
             end try
+            try
+                set pDesc to description of p
+                if pDesc is missing value then set pDesc to ""
+            on error
+                set pDesc to ""
+            end try
             if pName is not "" then
-                set output to output & pName & "|||" & pId & "|||" & pSmart & "|||" & pCount & "|||" & pTime & "\\n"
+                set output to output & pName & "|||" & pId & "|||" & pSmart & "|||" & pCount & "|||" & pTime & "|||" & pDesc & rowEnd
             end if
         end repeat
 {_SUBSCRIPTION_ROWS_SLOW}
@@ -905,9 +935,9 @@ def get_playlists() -> tuple[bool, list[dict]]:
         return False, output
 
     playlists = []
-    for line in output.split("\n"):
+    for line in output.split(_ROW_END):
         if "|||" in line:
-            parts = line.split("|||")
+            parts = line.split("|||", 5)
             if len(parts) >= 5:
                 playlists.append(
                     {
@@ -916,6 +946,7 @@ def get_playlists() -> tuple[bool, list[dict]]:
                         "smart": parts[2].lower() == "true",
                         "track_count": int(parts[3]) if parts[3].isdecimal() else 0,
                         "duration": parts[4],
+                        "description": parts[5] if len(parts) > 5 else "",
                     }
                 )
     return True, playlists

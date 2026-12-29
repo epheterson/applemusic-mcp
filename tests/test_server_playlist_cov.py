@@ -7,6 +7,7 @@ Strategy:
 """
 
 import csv
+import io
 import json
 import types
 import time
@@ -7120,3 +7121,65 @@ class TestLibrarySearchByTitle:
         monkeypatch.setattr(server, "_search_catalog_songs", lambda q, limit=5: [])
 
         assert server._find_track_id("Hey Jude", "The Beatles")[0] == "i.lib1"
+
+
+class TestPlaylistDescriptions:
+    """Every platform returns descriptions the same way (issue #130)."""
+
+    LONG = "Featuring:\nAlice, Bob, " + "x" * 200
+
+    @pytest.fixture(params=["macos", "api"])
+    def described(self, request, monkeypatch):
+        if request.param == "macos":
+            monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+            rows = [
+                {"name": "Big Mix", "id": "A1", "description": self.LONG},
+                {"name": "Plain", "id": "B2", "description": ""},
+            ]
+            monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, rows))
+        else:
+            monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+            monkeypatch.setattr(server, "get_headers", lambda: {})
+            monkeypatch.setattr(server, "get_token_expiration_warning", lambda: None)
+            data = [
+                {
+                    "id": "A1",
+                    "attributes": {"name": "Big Mix", "description": {"standard": self.LONG}},
+                },
+                {"id": "B2", "attributes": {"name": "Plain"}},
+            ]
+
+            class Reply:
+                status_code = 200
+
+                def raise_for_status(self):
+                    pass
+
+                def json(self):
+                    return {"data": data}
+
+            monkeypatch.setattr(server.requests, "get", lambda *a, **k: Reply())
+
+    def test_json_has_it_without_full(self, described):
+        rows = json.loads(server._playlist_list(format="json"))
+        assert [r["description"] for r in rows] == [self.LONG, ""]
+
+    def test_csv_has_it(self, described):
+        rows = list(csv.DictReader(io.StringIO(server._playlist_list(format="csv"))))
+        assert [r["description"] for r in rows] == [self.LONG, ""]
+
+    def test_json_export_has_it(self, described, monkeypatch, tmp_path):
+        monkeypatch.setattr(server, "get_cache_dir", lambda: tmp_path)
+        server._playlist_list(format="none", export="json")
+        (path,) = tmp_path.glob("playlists_*.json")
+        assert json.loads(path.read_text())[0]["description"] == self.LONG
+
+    def test_text_shows_a_one_line_preview(self, described):
+        lines = server._playlist_list().splitlines()
+        row = next(line for line in lines if "Big Mix" in line)
+        assert "Featuring: Alice, Bob, xxx" in row and row.endswith("...")
+        assert len(row) < 130
+        assert "Plain B2" in lines
+
+    def test_text_full_shows_all_of_it(self, described):
+        assert self.LONG in server._playlist_list(full=True)

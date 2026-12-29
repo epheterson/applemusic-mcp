@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Playlist descriptions:** `playlist(action="list")` includes each one on every platform, whole in JSON and CSV. Text shows a one-line preview, or all of it with `full=True` ([#130](https://github.com/epheterson/applemusic-mcp/issues/130)).
+
 ## [0.25.1] - 2026-12-26
 
 Fixes for controlling the Music app on macOS. Thanks to [@parkjbdev](https://github.com/parkjbdev) for [#128](https://github.com/epheterson/applemusic-mcp/pull/128).
