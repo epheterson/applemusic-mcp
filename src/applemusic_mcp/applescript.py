@@ -767,7 +767,8 @@ _ROW_END = "\x1e"
 # No try around the collection read: if it fails, the bulk script fails and
 # get_playlists falls back to the slow path, rather than dropping them all.
 _SUBSCRIPTION_ROWS = """
-        repeat with r in (properties of every subscription playlist)
+        set subProps to properties of every subscription playlist
+        repeat with r in subProps
             set pName to name of r
             try
                 set pCount to count of tracks of subscription playlist id (id of r)

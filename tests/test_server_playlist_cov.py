@@ -7174,6 +7174,26 @@ class TestPlaylistDescriptions:
         (path,) = tmp_path.glob("playlists_*.json")
         assert json.loads(path.read_text())[0]["description"] == self.LONG
 
+    def test_csv_export_has_it(self, described, monkeypatch, tmp_path):
+        monkeypatch.setattr(server, "get_cache_dir", lambda: tmp_path)
+        server._playlist_list(format="none", export="csv")
+        (path,) = tmp_path.glob("playlists_*.csv")
+        with path.open(newline="", encoding="utf-8") as f:
+            assert [r["description"] for r in csv.DictReader(f)] == [self.LONG, ""]
+
+    @pytest.mark.parametrize("empty", [None, {}, {"standard": None}])
+    def test_api_null_description_is_empty(self, monkeypatch, empty):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+        monkeypatch.setattr(server, "get_headers", lambda: {})
+        monkeypatch.setattr(server, "get_token_expiration_warning", lambda: None)
+        reply = MagicMock(status_code=200)
+        reply.json.return_value = {
+            "data": [{"id": "p.1", "attributes": {"name": "Plain", "description": empty}}]
+        }
+        monkeypatch.setattr(server.requests, "get", lambda *a, **k: reply)
+        assert json.loads(server._playlist_list(format="json"))[0]["description"] == ""
+        assert "None" not in server._playlist_list()
+
     def test_text_shows_a_one_line_preview(self, described):
         lines = server._playlist_list().splitlines()
         row = next(line for line in lines if "Big Mix" in line)

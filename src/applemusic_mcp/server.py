@@ -3799,7 +3799,7 @@ def _playlist_list(
         # Extract playlist data
         for playlist in all_playlists:
             attrs = playlist.get("attributes", {})
-            desc = attrs.get("description", {})
+            desc = attrs.get("description") or ""  # can be null
 
             playlist_data.append(
                 {
@@ -3810,7 +3810,7 @@ def _playlist_list(
                     "date_added": attrs.get("dateAdded", ""),
                     "last_modified": attrs.get("lastModifiedDate", ""),
                     "description": (
-                        desc.get("standard", "") if isinstance(desc, dict) else str(desc)
+                        (desc.get("standard") or "") if isinstance(desc, dict) else str(desc)
                     ),
                     "has_catalog": attrs.get("hasCatalog", False),
                 }

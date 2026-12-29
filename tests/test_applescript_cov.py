@@ -454,9 +454,22 @@ def test_both_playlist_reads_ask_for_the_description_and_guard_it(monkeypatch):
         setrun(monkeypatch, seq)
         read()
         script = seq.calls[0]
-        # User playlists and Apple Music playlists.
-        assert script.count(f"set pDesc to description of {ref}") == 2
-        assert script.count("if pDesc is missing value then") == 2
+        assert "set rowEnd to character id 30" in script
+        own, apple_music = script.split("subscription playlist", 1)
+        for loop in (own, apple_music):
+            assert loop.count(f"set pDesc to description of {ref}") == 1
+            assert loop.count("if pDesc is missing value then") == 1
+            assert loop.count("& pDesc & rowEnd") == 1
+
+
+def test_bulk_list_reads_each_kind_of_playlist_into_a_variable_once(monkeypatch):
+    # Looping over `(properties of every ...)` directly may send an event per property read.
+    seq = Seq([(True, "")])
+    setrun(monkeypatch, seq)
+    asc._get_playlists_bulk()
+    assert "set allProps to properties of every user playlist" in seq.calls[0]
+    assert "set subProps to properties of every subscription playlist" in seq.calls[0]
+    assert "repeat with r in subProps" in seq.calls[0]
 
 
 def test_folder_tree_includes_apple_music_playlists(monkeypatch):
