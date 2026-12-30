@@ -330,7 +330,7 @@ def test_set_repeat(monkeypatch):
 def test_get_playlists(monkeypatch):
     setrun(monkeypatch, const(False, "err"))
     assert asc.get_playlists() == (False, "err")
-    setrun(monkeypatch, const(True, "P|||ID|||true|||5|||3:00\nshort|||line"))
+    setrun(monkeypatch, const(True, "P|||ID|||true|||5|||3:00|||\x1eshort|||line"))
     ok, pls = asc.get_playlists()
     assert ok and len(pls) == 1 and pls[0]["smart"] is True and pls[0]["track_count"] == 5
 
@@ -426,15 +426,50 @@ def test_slow_list_reads_apple_music_playlists_one_property_at_a_time(monkeypatc
     script = seq.calls[0]
     assert "repeat with p in subscription playlists" in script
     sub = script[script.index("repeat with p in subscription playlists") :]
-    assert sub.count("on error") == 4  # name, persistent ID, count, time each guarded
+    assert sub.count("on error") == 5  # name, ID, count, time, description each guarded
 
 
 def test_get_playlists_parses_apple_music_rows(monkeypatch):
-    seq = Seq([(True, "Mine|||A1|||false|||3|||9:00\nReplay 2025|||B2|||false|||100|||6:12:00\n")])
+    seq = Seq([(True, "Mine|||A1|||false|||3|||9:00|||\x1eReplay 2025|||B2|||false|||100|||6:12:00|||")])
     setrun(monkeypatch, seq)
     ok, rows = asc.get_playlists()
     assert ok and [r["name"] for r in rows] == ["Mine", "Replay 2025"]
     assert rows[1]["track_count"] == 100 and rows[1]["smart"] is False
+
+
+def test_get_playlists_keeps_a_description_with_line_breaks_and_delimiters(monkeypatch):
+    out = "Mine|||A1|||false|||3|||9:00|||Alice\nBob ||| Carol\x1eNext|||B2|||false|||1|||3:00|||"
+    seq = Seq([(True, out)])
+    setrun(monkeypatch, seq)
+    ok, rows = asc.get_playlists()
+    assert ok and [r["name"] for r in rows] == ["Mine", "Next"]
+    assert rows[0]["description"] == "Alice\nBob ||| Carol"
+    assert rows[1]["description"] == ""
+    assert len(seq.calls) == 1  # no extra call for the description
+
+
+def test_both_playlist_reads_ask_for_the_description_and_guard_it(monkeypatch):
+    for read, ref in ((asc._get_playlists_bulk, "r"), (asc._get_playlists_slow, "p")):
+        seq = Seq([(True, "")])
+        setrun(monkeypatch, seq)
+        read()
+        script = seq.calls[0]
+        assert "set rowEnd to character id 30" in script
+        own, apple_music = script.split("subscription playlist", 1)
+        for loop in (own, apple_music):
+            assert loop.count(f"set pDesc to description of {ref}") == 1
+            assert loop.count("if pDesc is missing value then") == 1
+            assert loop.count("& pDesc & rowEnd") == 1
+
+
+def test_bulk_list_reads_each_kind_of_playlist_into_a_variable_once(monkeypatch):
+    # Looping over `(properties of every ...)` directly may send an event per property read.
+    seq = Seq([(True, "")])
+    setrun(monkeypatch, seq)
+    asc._get_playlists_bulk()
+    assert "set allProps to properties of every user playlist" in seq.calls[0]
+    assert "set subProps to properties of every subscription playlist" in seq.calls[0]
+    assert "repeat with r in subProps" in seq.calls[0]
 
 
 def test_folder_tree_includes_apple_music_playlists(monkeypatch):
